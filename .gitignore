@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.env
+.env.*
+/data/
+*.db
+*.sqlite
+*.log
+*.csv
+*.apk
+*.jks
+*.keystore

@@ -1,0 +1,415 @@
+"""Gold Radar local dashboard with replay and optional user-supplied market data."""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import threading
+import time
+from urllib.parse import parse_qs, urlsplit
+import webbrowser
+
+from radar_runtime import RadarRuntime
+from macd_runtime import MacdRuntime, SCAN_TFS
+from live_feed import FeedError, TwelveDataFeed, MAX_QUOTE_AGE
+from tv_bridge import TradingViewBridge
+
+WEB = Path(__file__).resolve().parent / "web"
+MAX_BODY = 32768
+POLL_SECONDS = 120
+ASSETS = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/index.html": ("index.html", "text/html; charset=utf-8"),
+    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/macd.js": ("macd.js", "text/javascript; charset=utf-8"),
+    "/style.css": ("style.css", "text/css; charset=utf-8"),
+    "/vendor/lightweight-charts.js": (
+        "vendor/lightweight-charts.js", "text/javascript; charset=utf-8"
+    ),
+}
+
+
+class FeedController:
+    """Keep live records and fictional replay records in separate, in-memory runtimes."""
+
+    def __init__(self, factory=TwelveDataFeed, poll_seconds=POLL_SECONDS):
+        self._factory = factory
+        self.tv = TradingViewBridge()
+        self._poll_seconds = poll_seconds
+        self._lock = threading.RLock()
+        self._connecting = threading.Lock()
+        self._stopped = threading.Event()
+        self._replay = RadarRuntime(replay=True)
+        self._replay_macd = MacdRuntime()
+        self._runtime = RadarRuntime(replay=False)
+        self._macd = MacdRuntime()
+        self._mode = "disconnected"
+        self._provider = None
+        self._generation = 0
+        self._last_provider_ts = None
+        self._last_provider_price = None
+        self._stream_stop = None
+        self._stream_state = "off"
+        self._last_stream_received = 0.0
+        self._status = "disconnected"
+        self._message = "Connect your Twelve Data key to load the XAU/USD chart."
+        self._worker = threading.Thread(target=self._poll, daemon=True)
+        self._worker.start()
+
+    def status(self):
+        with self._lock:
+            expired = self._mode == "live" and self._status == "connected" and not self._fresh_quote()
+            return {
+                "mode": self._mode,
+                "configured": self._provider is not None,
+                "status": "waiting" if expired else self._status,
+                "message": "Waiting for a fresh live quote." if expired else self._message,
+                "cadenceSeconds": self._poll_seconds,
+                "quoteMaxAgeSeconds": MAX_QUOTE_AGE,
+                "stream": self._stream_state,
+            }
+
+    def _fresh_quote(self):
+        age = self._runtime._age()
+        return (self._mode == "live" and self._status == "connected"
+                and age is not None and age <= MAX_QUOTE_AGE)
+
+    def configure(self, payload):
+        mode = payload.get("mode")
+        if mode in ("replay", "disconnected"):
+            with self._lock:
+                self._stop_stream()
+                self._generation += 1
+                self._provider = None
+                self._runtime = self._replay if mode == "replay" else RadarRuntime(replay=False)
+                self._macd = self._replay_macd if mode == "replay" else MacdRuntime()
+                self._mode = mode
+                self._last_provider_ts = None
+                self._last_provider_price = None
+                self._status = mode
+                self._message = ("Fictional replay. No API key or internet connection needed." if mode == "replay"
+                                 else "Connect your Twelve Data key to load the XAU/USD chart.")
+                self._update_macd()
+            return self.status()
+        if mode != "live":
+            raise ValueError("Choose Replay or Live.")
+        key = payload.get("api_key")
+        if not isinstance(key, str) or not key.strip() or len(key) > 256:
+            raise ValueError("Enter your own Twelve Data API key.")
+        if not self._connecting.acquire(blocking=False):
+            raise ValueError("A live connection check is already running.")
+        try:
+            with self._lock:
+                generation = self._generation
+            # Authenticate and load real historical OHLC before changing the visible mode.
+            provider = self._factory(key.strip())
+            runtime = RadarRuntime(replay=False)
+            runtime.load_history(provider.history())
+            for interval, tf, count in (("15min", "15m", 1500), ("1h", "1h", 5000)):
+                try:
+                    runtime.load_history(provider.history(interval=interval, outputsize=count), tf)
+                except FeedError:
+                    # Minute history is still usable if larger intervals are unavailable on this plan.
+                    pass
+            stamp = None
+            try:
+                quote = provider.quote()
+                stamp = float(quote["provider_ts"])
+                runtime.advance_price(quote["price"], datetime.fromtimestamp(stamp, timezone.utc))
+            except FeedError:
+                # A valid historical chart remains available when the market is closed.
+                pass
+            with self._lock:
+                if generation != self._generation or self._stopped.is_set():
+                    raise ValueError("The live connection check was cancelled.")
+                self._stop_stream()
+                self._generation += 1
+                self._provider = provider
+                self._runtime = runtime
+                self._macd = MacdRuntime()
+                self._mode = "live"
+                self._last_provider_ts = stamp
+                self._last_provider_price = runtime.price if stamp is not None else None
+                self._status = "connected" if stamp is not None else "waiting"
+                self._message = ("Live XAU/USD quote received. Polling every two minutes." if stamp is not None
+                                 else "Historical chart loaded. Waiting for a fresh live quote.")
+                self._update_macd()
+                if hasattr(provider, "stream"):
+                    self._start_stream(provider, self._generation)
+            return self.status()
+        finally:
+            self._connecting.release()
+
+    def _update_macd(self):
+        runtime = self._runtime
+        self._macd.update({tf: runtime._bars_at(tf) for tf in SCAN_TFS}, runtime.now,
+                          runtime.price, evaluate=self._mode == "replay" or self._fresh_quote())
+
+    def _stop_stream(self):
+        if self._stream_stop is not None:
+            self._stream_stop.set()
+        self._stream_stop = None
+        self._stream_state = "off"
+        self._last_stream_received = 0.0
+
+    def _accept_quote(self, quote, generation, *, streaming=False):
+        stamp, price = float(quote["provider_ts"]), float(quote["price"])
+        with self._lock:
+            if self._generation != generation or self._stopped.is_set():
+                return
+            if (not streaming and self._stream_state == "streaming" and self._last_stream_received
+                    and time.monotonic() - self._last_stream_received < 150 and self._fresh_quote()):
+                return
+            prior = self._last_provider_ts
+            if prior is not None and (stamp < prior or (stamp == prior and
+                    (not streaming or price == self._last_provider_price))):
+                if not streaming:
+                    self._status = "waiting"
+                    self._message = "No newer provider timestamp. Waiting for a fresh quote."
+                return
+            self._runtime.advance_price(price, datetime.fromtimestamp(stamp, timezone.utc),
+                                        allow_same_timestamp=streaming)
+            self._last_provider_ts, self._last_provider_price = stamp, price
+            self._status = "connected"
+            self._message = "Live XAU/USD stream received." if streaming else "Live XAU/USD quote received (REST polling)."
+            if streaming:
+                self._last_stream_received = time.monotonic()
+            self._update_macd()
+
+    def _start_stream(self, provider, generation):
+        stop = threading.Event()
+        self._stream_stop = stop
+        self._stream_state = "connecting"
+
+        def status(value):
+            with self._lock:
+                if generation == self._generation and not stop.is_set():
+                    self._stream_state = value
+
+        def run():
+            try:
+                provider.stream(lambda quote: self._accept_quote(quote, generation, streaming=True), status, stop)
+            finally:
+                status("unavailable")
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _poll(self):
+        history_at = 0.0
+        history_generation = -1
+        while not self._stopped.wait(self._poll_seconds):
+            with self._lock:
+                provider = self._provider
+                generation = self._generation
+                stream_fresh = (self._stream_state == "streaming" and self._last_stream_received
+                                and time.monotonic() - self._last_stream_received < 150 and self._fresh_quote())
+            if provider is None:
+                continue
+            try:
+                if not stream_fresh:
+                    self._accept_quote(provider.quote(), generation)
+            except (FeedError, ValueError, OverflowError, KeyError, TypeError):
+                with self._lock:
+                    if (self._generation == generation and
+                            (self._stream_state != "streaming" or time.monotonic() - self._last_stream_received >= 150)):
+                        self._status = "unavailable"
+                        self._message = "Live quote unavailable. No new alert evaluation until a fresh quote arrives."
+            if history_generation != generation:
+                history_generation, history_at = generation, time.monotonic()
+            if time.monotonic() - history_at >= 1200:
+                history_at = time.monotonic()
+                try:
+                    rows = provider.history(outputsize=25)
+                    with self._lock:
+                        if self._generation == generation:
+                            self._runtime.load_history(rows)
+                            self._update_macd()
+                except FeedError:
+                    pass
+
+    def state(self):
+        with self._lock:
+            result = self._runtime.state()
+            result["mode"] = result["meta"]["mode"] = self._mode
+            result["feed_setup"] = self.status()
+            return result
+
+    def candles(self, tf):
+        with self._lock:
+            return self._runtime.candles(tf)
+
+    def tv_action(self, payload):
+        with self._lock:
+            if payload.get("action") == "configure":
+                return self.tv.configure(payload)
+            if payload.get("action") == "reload":
+                if self._mode != "replay" and not self._fresh_quote():
+                    raise ValueError("Wait for a fresh live quote before loading alert levels.")
+                return self.tv.reload(self._runtime, payload)
+            raise ValueError("Choose a TradingView action.")
+
+    def macd_state(self):
+        with self._lock:
+            return self._macd.state()
+
+    def macd_action(self, payload):
+        with self._lock:
+            return self._macd.action(payload)
+
+    def action(self, payload):
+        with self._lock:
+            name = payload.get("action")
+            if not isinstance(name, str):
+                raise ValueError("Choose an action.")
+            if self._mode != "replay" and name.startswith("replay_"):
+                raise ValueError("Return to Replay to use fictional prices.")
+            if (self._mode != "replay" and not self._fresh_quote() and
+                    name in ("snr_add", "snr_line_add", "snr_redraw", "snr_line_move", "snr_resume", "snr_line_resume")):
+                raise ValueError("Wait for a fresh live quote before arming or editing an alert.")
+            result = self._runtime.action(payload)
+            if name.startswith("replay_"):
+                if name == "replay_reset":
+                    self._macd = self._replay_macd = MacdRuntime()
+                self._update_macd()
+            return result
+
+    def close(self):
+        self._stopped.set()
+        with self._lock:
+            self._stop_stream()
+            self._generation += 1
+            self._provider = None
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *_args):
+        # Do not write browser or provider activity, headers or keys to disk.
+        pass
+
+    def reply(self, status, kind, content):
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(content)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'self'; script-src 'self'; script-src-attr 'unsafe-inline'; "
+                         "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+                         "connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(content)
+
+    def send_json(self, status, data):
+        self.reply(status, "application/json; charset=utf-8",
+                   json.dumps(data, ensure_ascii=True, allow_nan=False).encode("utf-8"))
+
+    def allowed(self):
+        port = self.server.server_port
+        host = self.headers.get("Host")
+        cross_site = self.headers.get("Sec-Fetch-Site") == "cross-site"
+        navigation = (
+            self.command == "GET" and self.headers.get("Sec-Fetch-Mode") == "navigate"
+            and urlsplit(self.path).path in {"/", "/index.html"}
+        )
+        return (
+            host in {f"localhost:{port}", f"127.0.0.1:{port}"}
+            and self.headers.get("Origin") in {None, f"http://{host}"}
+            and (not cross_site or navigation)
+        )
+
+    def do_GET(self):
+        if not self.allowed():
+            return self.send_json(403, {"error": "Open the app using its loopback URL."})
+        route = urlsplit(self.path)
+        controller = self.server.controller
+        if route.path in ASSETS:
+            filename, kind = ASSETS[route.path]
+            target = WEB / filename
+            if not target.is_file():
+                return self.send_json(404, {"error": "Asset unavailable."})
+            return self.reply(200, kind, target.read_bytes())
+        try:
+            if route.path == "/healthz":
+                return self.send_json(200, {"status": "ready"})
+            if route.path == "/api/state":
+                return self.send_json(200, controller.state())
+            if route.path == "/api/feed":
+                return self.send_json(200, controller.status())
+            if route.path == "/api/tv":
+                return self.send_json(200, controller.tv.status())
+            if route.path == "/api/macd/state":
+                return self.send_json(200, controller.macd_state())
+            if route.path == "/api/snr/candles":
+                tf = parse_qs(route.query).get("tf", ["1m"])[0]
+                return self.send_json(200, controller.candles(tf))
+            return self.send_json(404, {"error": "Page unavailable."})
+        except ValueError as exc:
+            return self.send_json(400, {"error": str(exc)})
+
+    def do_POST(self):
+        if not self.allowed():
+            return self.send_json(403, {"error": "Open the app using its loopback URL."})
+        route = urlsplit(self.path).path
+        if route not in {"/api/act", "/api/feed", "/api/tv", "/api/macd/action"}:
+            return self.send_json(404, {"error": "Route unavailable."})
+        if self.headers.get_content_type() != "application/json":
+            return self.send_json(415, {"error": "Expected JSON."})
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= MAX_BODY:
+                return self.send_json(413, {"error": "Request is too large or empty."})
+            payload = json.loads(self.rfile.read(size))
+            if not isinstance(payload, dict):
+                raise ValueError("Expected a JSON object.")
+            controller = self.server.controller
+            if route == "/api/feed":
+                result = controller.configure(payload)
+            elif route == "/api/tv":
+                result = controller.tv_action(payload)
+            elif route == "/api/macd/action":
+                result = controller.macd_action(payload)
+            else:
+                result = controller.action(payload)
+            return self.send_json(200, result)
+        except FeedError as exc:
+            # FeedError contains only our adapter's fixed user-facing messages.
+            return self.send_json(502, {"ok": False, "error": str(exc)})
+        except (ValueError, OverflowError, RecursionError, TypeError) as exc:
+            message = str(exc) if type(exc) is ValueError and route != "/api/feed" else "Check the submitted settings or values."
+            return self.send_json(400, {"ok": False, "error": message})
+
+
+class RadarServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def server_close(self):
+        controller = getattr(self, "controller", None)
+        if controller is not None:
+            controller.close()
+        super().server_close()
+
+
+def make_server(port=8765, controller=None):
+    server = RadarServer(("127.0.0.1", port), Handler)
+    server.controller = controller or FeedController()
+    return server
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser(description="Run Gold Radar locally.")
+    cli.add_argument("--port", type=int, default=8765)
+    cli.add_argument("--open", action="store_true")
+    args = cli.parse_args()
+    with make_server(args.port) as server:
+        url = f"http://127.0.0.1:{server.server_port}"
+        print(f"Gold Radar Local: {url}", flush=True)
+        if args.open:
+            threading.Timer(.5, webbrowser.open, args=(url,)).start()
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
