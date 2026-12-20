@@ -1,40 +1,60 @@
 # Gold Radar
 
-Gold Radar is a local XAU/USD market-monitoring dashboard with two independent strategies. Its SNR workspace lets you draw price ranges and horizontal levels directly on a live candlestick chart. Its MACD workspace monitors multi-timeframe conditions, tracks setups and entry watches, and manages price-level and candle-close reminders.
+Gold Radar is a local dashboard for monitoring gold prices (XAU/USD) and managing price alerts. Its SNR (support and resistance) workspace lets you draw price zones and horizontal levels directly on a live candlestick chart. Its MACD workspace monitors technical indicators across multiple timeframes, tracks trading setups and manages price-level and candle-close reminders.
 
 ![Gold Radar SNR dashboard in offline demo mode](docs/dashboard-demo.png)
 
 ## Getting started
 
-1. Download the repository using **Code → Download ZIP**, then extract it to a folder on your computer. You can also clone it with Git.
-2. Install [Python 3.10 or newer](https://www.python.org/downloads/). On Windows, enable the option to add Python to PATH during installation. Open a terminal in the extracted folder and check the installation:
+All you need to try the demo is Python and a web browser. No account or API key is required.
 
-   ```sh
-   python --version
-   ```
+1. On GitHub, click the green **Code** button, then **Download ZIP**. Extract the downloaded ZIP and open the extracted project folder.
+2. Install [Python 3.10 or newer](https://www.python.org/downloads/). On Windows, select **Add Python to PATH** if the installer offers it.
+3. **Windows:** Double-click `Start Gold Radar.cmd` in the project folder. **macOS or Linux:** Follow the terminal instructions below.
+4. Your browser should open Gold Radar. If it does not, visit [http://127.0.0.1:8765](http://127.0.0.1:8765) directly. Keep the terminal window open while using the dashboard.
 
-3. For streaming market prices, install the WebSocket dependency once:
+### Start from a terminal
 
-   ```sh
-   python -m pip install -r requirements.txt
-   ```
+Open a terminal in the extracted project folder (the folder containing `app.py`). On Windows, you can open the folder in File Explorer, type `cmd` in the address bar and press Enter. On macOS or Linux, open your terminal and enter `cd ~/Downloads/gold-radar-local-main` if you extracted the ZIP there. Change the path to match your folder if needed.
 
-4. Start the dashboard:
+Run these commands one at a time:
 
-   ```sh
-   python app.py --open
-   ```
+```sh
+python --version
+python app.py --open
+```
 
-   On Windows, you can also double-click **Start Gold Radar.cmd** after installing Python. If your terminal uses the `py` launcher, use `py -3` in place of `python` in the commands above. Open [localhost:8765](http://127.0.0.1:8765) if your browser does not open automatically. Press Ctrl+C to stop the local server.
+Use `python3` instead of `python` if your macOS or Linux system requires it, or `py -3` with the Windows Python launcher. You should see the local dashboard address printed in the terminal. Press **Ctrl+C** there to stop the app.
 
-The offline demo and REST fallback use only the Python standard library and the bundled chart assets. Use `--port 8766` if the default port is occupied.
+If port 8765 is already in use, start Gold Radar with `python app.py --port 8766 --open` instead and visit [http://127.0.0.1:8766](http://127.0.0.1:8766).
 
-## Connect market data
+## Try the offline demo
+
+Gold Radar uses fictional prices in demo mode. This is the quickest way to try the alert system before connecting live data.
+
+1. In Gold Radar, select **Setup → Try offline demo**. If the setup form is already open, click **Try offline demo** directly.
+2. Open **SNR** and select the **1m** chart. The starting fictional price is 2500.
+3. Select **Draw line**, move your cursor to around 2504 on the chart and click to create an alert. You can also draw a zone around this price, with its right edge several candles into the future.
+4. Select **Next price** twice. The fictional price moves to 2502, then 2505, crossing the alert level. Look for the alert in **Recent alerts**.
+5. Select **Acknowledge** to clear the alert indicator. The drawing records one touch until re-armed.
+
+Select **Reset demo** to start again or **Connect live** to enter your API key. **Run detector demo** explores the separate original swing high/low breakout and retest experiment on fictional candles.
+
+## Connect live market data
+
+For real-time streaming, install the optional WebSocket dependency. Stop the app with **Ctrl+C**, then run the following commands in the project folder (using your Python command from the previous steps).
+
+```sh
+python -m pip install -r requirements.txt
+python app.py --open
+```
+
+The offline demo and REST fallback use only the Python standard library and the bundled chart assets.
 
 1. [Create a Twelve Data account](https://twelvedata.com/register) or sign in to your existing account.
 2. Open [your API keys dashboard](https://twelvedata.com/account/api-keys) and copy your own API key.
-3. Gold Radar opens with the connection form when there is no market data connection. Paste your key and choose **Connect live**. You can reopen the form anytime using **Setup**.
-4. Historical candles load first. Once the feed receives a fresh quote, the chart is ready for drawing and monitoring alerts. A **LIVE** badge indicates a streaming connection. **LIVE POLL** indicates periodic REST quotes.
+3. In Gold Radar, open **Setup**, paste your key into the connection form and choose **Connect live**.
+4. Wait for the historical candles to load and for the first fresh quote. You can then draw alert levels. **LIVE** means prices are streaming. **LIVE POLL** means prices are fetched periodically instead.
 
 ![First-launch Twelve Data connection form](docs/setup.png)
 
@@ -63,16 +83,6 @@ The dashboard supports independent operation. To reference your own TradingView 
 The original EMA-52/104 and MACD scanner monitors multiple timeframes using volatility-based conditions. Forming setups can be accepted or skipped. Accepted setups enter an entry-watch list, and a manually recorded trade can be monitored at configured risk, target and break-even price levels. Configure candle-close reminders, adjust the near-zero threshold, and review the timeframe board. The interface offers an explicitly marked test setup so the workflow can be rehearsed.
 
 Gold Radar provides local monitoring and notifications. It does not submit trades or connect to a brokerage account. The original Android overlay and cloud notification services are outside the local browser release.
-
-## Try the offline demo
-
-If you want to explore Gold Radar before connecting, select **Setup → Try offline demo**. The chart uses fictional prices and works without an API key or network connection.
-
-1. Open **SNR** and select the **1m** chart. The initial fictional price is 2500.
-2. Choose **Draw line**, position the crosshair around 2504, and click the chart to arm the alert. You can also draw a zone around that price, with its right edge several candles into the future.
-3. Select **Next price** twice. The fictional price moves to 2502, then 2505, crossing the alert level. Check the alert in **Recent alerts**.
-4. Select **Acknowledge** and advance again. The armed drawing records one touch until re-armed.
-5. Choose **Reset demo** to start again or **Connect live** to enter your API key. **Run detector demo** explores the separate original swing high/low breakout and retest experiment on fictional candles.
 
 ## Troubleshooting
 
