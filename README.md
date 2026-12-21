@@ -1,8 +1,14 @@
 # Gold Radar
 
+**Market-data monitoring with chart-drawn alerts and a multi-timeframe setup workflow.**
+
 Gold Radar is a local dashboard for monitoring gold prices (XAU/USD) and managing price alerts. Its SNR (support and resistance) workspace lets you draw price zones and horizontal levels directly on a live candlestick chart. Its MACD workspace monitors technical indicators across multiple timeframes, tracks trading setups and manages price-level and candle-close reminders.
 
-![Gold Radar SNR dashboard in offline demo mode](docs/dashboard-demo.png)
+**Stack:** Python · JavaScript · REST · WebSockets · TradingView Lightweight Charts
+
+![Compact Gold Radar chart showing a triggered line alert](docs/compact-demo.png)
+
+*Actual chart in the reproducible offline demo; fictional prices, no market account required.*
 
 [Explore the offline demo](#try-the-offline-demo) · [Get started](#getting-started) · [Connect live data](#connect-live-market-data)
 
@@ -12,7 +18,7 @@ Gold Radar is intended for traders who already watch price levels and want a ded
 
 ### A compact workspace for price alerts
 
-![Compact Gold Radar chart in offline demo mode](docs/compact-demo.png)
+![Gold Radar SNR dashboard in offline demo mode showing drawings, touched zones and recent alerts](docs/dashboard-demo.png)
 
 The SNR chart can be opened as a small companion window, while your main workspace holds the drawing and alert controls. Draw horizontal levels or price zones, and let a crossing trigger a latched alert; acknowledge or re-arm it when you want to monitor the level again.
 
@@ -23,6 +29,15 @@ The SNR chart can be opened as a small companion window, while your main workspa
 The MACD view follows configurable indicator conditions across timeframes. Review forming setups, accept or skip them, and move accepted setups into an entry-watch list. For manually recorded trades, follow risk, target and break-even levels and candle-close reminders.
 
 The offline demo uses clearly labelled fictional prices to explore alerts without an account. Live monitoring is optional and requires your own compatible Twelve Data key.
+
+## Engineering highlights
+
+| Challenge | Implementation |
+| --- | --- |
+| Handling unreliable market feeds | Twelve Data historical candles and WebSocket quotes feed the runtime; reconnection and REST polling fallback preserve a usable monitoring view. Polling can miss brief movements. |
+| Avoiding missed crossings and repeated alerts | The alert engine detects moves across a whole zone between sampled prices, latches the alert and requires an explicit re-arm. |
+| Separating monitoring workflows | The SNR engine tracks price drawings; the MACD runtime tracks setups, watches and manually recorded trade reminders across timeframes. |
+| Verifying without a paid account | 57 automated tests passed for crossings, latching, indicator workflows, feed isolation, reconnection and fallback. Live data was tested separately; access depends on the user's account. |
 
 ## Getting started
 
