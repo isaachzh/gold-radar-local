@@ -4,6 +4,26 @@ Gold Radar is a local dashboard for monitoring gold prices (XAU/USD) and managin
 
 ![Gold Radar SNR dashboard in offline demo mode](docs/dashboard-demo.png)
 
+[Explore the offline demo](#try-the-offline-demo) · [Get started](#getting-started) · [Connect live data](#connect-live-market-data)
+
+## Why Gold Radar?
+
+Gold Radar is intended for traders who already watch price levels and want a dedicated monitoring workspace instead of repeatedly checking the chart. Place an alert directly on a candlestick chart, monitor multiple timeframes, and track reminders from a single local browser dashboard. You decide what levels and setups to monitor; it does not place trades.
+
+### A compact workspace for price alerts
+
+![Compact Gold Radar chart in offline demo mode](docs/compact-demo.png)
+
+The SNR chart can be opened as a small companion window, while your main workspace holds the drawing and alert controls. Draw horizontal levels or price zones, and let a crossing trigger a latched alert; acknowledge or re-arm it when you want to monitor the level again.
+
+### Monitor multi-timeframe setups and follow-through
+
+![MACD workspace with timeframe board and setup monitoring](docs/macd-dashboard.png)
+
+The MACD view follows configurable indicator conditions across timeframes. Review forming setups, accept or skip them, and move accepted setups into an entry-watch list. For manually recorded trades, follow risk, target and break-even levels and candle-close reminders.
+
+The offline demo uses clearly labelled fictional prices to explore alerts without an account. Live monitoring is optional and requires your own compatible Twelve Data key.
+
 ## Getting started
 
 All you need to try the demo is Python and a web browser. No account or API key is required.
@@ -77,8 +97,6 @@ Your key stays in memory during the session and is sent only to Twelve Data. A d
 The dashboard supports independent operation. To reference your own TradingView chart, expand **TradingView (optional)** and save its chart link. You can import or reload rectangles and horizontal levels from a local JSON file. Gold Radar preserves manual drawings and unchanged imported alert state when reloading. Follow the [TradingView drawing guide](docs/TRADINGVIEW.md) for examples and the supported format. This integration opens your own chart in the browser and loads your local file; it has no access to your TradingView account or browser session.
 
 ## MACD workspace
-
-![Gold Radar MACD workspace](docs/macd-dashboard.png)
 
 The original EMA-52/104 and MACD scanner monitors multiple timeframes using volatility-based conditions. Forming setups can be accepted or skipped. Accepted setups enter an entry-watch list, and a manually recorded trade can be monitored at configured risk, target and break-even price levels. Configure candle-close reminders, adjust the near-zero threshold, and review the timeframe board. The interface offers an explicitly marked test setup so the workflow can be rehearsed.
 
