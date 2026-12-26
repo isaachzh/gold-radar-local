@@ -1,31 +1,29 @@
 # Gold Radar
 
-I trade gold on the 1-minute chart, and most of that is waiting for price to reach the right level. Gold Radar does the waiting for me. It watches the price, finds the levels that matter and alerts me when something happens there.
+Draw a line or zone on a chart and Gold Radar alerts you when the price reaches it, even if it jumps straight past the line between updates. The dashboard tracks live gold prices and includes a prototype algorithm that filters out small fluctuations.
 
 ![Gold chart with a purple zone and red breakout levels found by the algorithm](docs/breakout-levels.png)
 
-*Real 1-minute gold prices from 13 November 2026, replayed. I drew the purple zone. The algorithm found the red levels: a solid line hasn't been broken yet, a dashed one has.*
+*Replay of one-minute gold prices from 13 November 2026. I drew the purple zone. The algorithm identified the red levels. A dashed line marks a level the price has already crossed.*
 
 **Built with:** Python, JavaScript, WebSockets and REST. The full version also has an Android app in Java.
 
 ## The algorithm
 
-A 1-minute chart is full of small ups and downs, and most of them mean nothing. The hard part is telling a real swing high or swing low from that noise.
+The challenge on a one-minute chart is filtering out small fluctuations. I used two checks to identify a significant low.
 
-A low only counts if:
+- The price must move at least $3 away from the low.
+- The low must be the lowest point in the preceding 15 minutes and the following 10 minutes.
 
-- price then moves at least $3 away from it, and
-- it is the lowest point of the 15 minutes before it and the 10 minutes after it.
+The same checks apply in reverse for highs.
 
-Highs work the same way, the other way up. Everything smaller is ignored.
+The algorithm then tracks each level through three stages.
 
-Each level it keeps is then followed through three steps:
+1. **Break.** A candle closes beyond the level.
+2. **Confirmation.** The price keeps moving in the same direction, filtering out brief crossings.
+3. **Pullback.** The price returns to the level.
 
-1. **Break:** a candle closes past the level.
-2. **Real move:** price has to keep going. A small poke through the line doesn't count.
-3. **Pullback:** price comes back to the level. That is the moment I want to know about.
-
-To get the rules right, I marked up past trading days by hand and compared my lines with what the code drew. On the morning in the picture, it finds the same four levels I had marked myself.
+I marked up historical charts by hand and compared them with the algorithm’s output. For the morning shown above, the algorithm identified the same four levels I had marked.
 
 The code is in [`breakout_demo.py`](breakout_demo.py). It's an early version that runs as a demo here. The full version draws the levels on the live chart.
 
@@ -35,17 +33,17 @@ The code is in [`breakout_demo.py`](breakout_demo.py). It's an early version tha
 
 ![The app with a zone and two lines, showing which alerts have fired](docs/zones-and-lines.png)
 
-**A MACD scanner.** It checks nine timeframes, from 15 minutes to 12 hours, and shows which ones have a setup forming and what is holding back the rest.
+**A MACD scanner.** It checks nine timeframes ranging from 15 minutes to 12 hours. For each one, it shows which conditions are met and which are still missing.
 
 ![The MACD page with a 15-minute setup and the timeframe list](docs/macd.png)
 
-**Live prices that recover by themselves.** Prices stream in over a WebSocket. If the connection drops, the app reconnects, and asks for the price every two minutes in the meantime.
+**Automatic feed recovery.** Prices stream over a WebSocket. If the connection drops, the app requests a price update every two minutes while it tries to reconnect.
 
 *Both screenshots are this app running on real past gold prices (13 November and 22 December 2026).*
 
-## On my phone
+## Android companion
 
-The version I actually use runs on a server and sends alerts to my phone. It has a chart that floats over other apps, a home screen widget and a risk/reward tool, and it picks up the zones I draw on my charting site. That code is private because it contains my own trading rules, but this is what it looks like:
+The private server version sends alerts to an Android app. It includes a floating chart, a home screen widget and a risk/reward calculator. It also syncs zones drawn on a separate charting platform. The screenshot shows the Android version, which is separate from this public demo.
 
 <img src="docs/phone.png" width="560" alt="The floating phone chart, with breakout levels on the left and a risk/reward tool on the right">
 
@@ -70,7 +68,7 @@ python -m pip install -r requirements.txt
 python -m unittest
 ```
 
-57 tests cover the alerts, the level detector, the MACD scanner, and what happens when the price feed drops. They run on GitHub after every push.
+The 57 automated tests cover price alerts, level detection, the MACD scanner and recovery from feed interruptions. GitHub Actions runs them on pushes to main.
 
 ## Where things are
 
