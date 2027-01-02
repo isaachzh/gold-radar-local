@@ -2,7 +2,6 @@ name: Verification
 
 on:
   push:
-    branches: [main]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -12,7 +11,12 @@ permissions:
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ['3.10', '3.x']
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
       - name: Check out source
@@ -22,7 +26,16 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v6
         with:
-          python-version: '3.10'
+          python-version: ${{ matrix.python }}
+      - name: Start without any extra package
+        shell: bash
+        run: |
+          python app.py --port 8799 &
+          for try in {1..15}; do
+            curl -sf http://127.0.0.1:8799/ | grep -q "Gold Radar" && exit 0
+            sleep 1
+          done
+          exit 1
       - name: Install requirements
         run: python -m pip install -r requirements.txt
       - name: Run regression checks

@@ -18,6 +18,7 @@ class ReplayRuntimeTests(unittest.TestCase):
                 if event["kind"] == "touch"]
 
     def test_zone_and_line_are_hit_once_even_if_price_jumps_over_them(self):
+        self.radar.action({"action": "snr_level_alerts", "on": False})          # only the drawings
         self.assertEqual(self.radar.state()["meta"]["snr_chart_price"], 2500)
         self.radar.action({"action": "snr_add", "low": 2503, "high": 2504})
         self.radar.action({"action": "snr_line_add", "price": 2504})
@@ -139,7 +140,7 @@ class ReplayRuntimeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             live.step_replay()
 
-    def test_breakout_levels_use_finished_candles_and_never_alert(self):
+    def test_breakout_levels_use_finished_candles(self):
         _demo()                 # the detector's own cases: a wick alone, a short excursion, a real move, mirrored highs
         levels = self.radar.state()["snr_levels"]
         self.assertEqual({level["side"] for level in levels}, {"low", "high"})
@@ -148,9 +149,34 @@ class ReplayRuntimeTests(unittest.TestCase):
         while self.radar.state()["replay"]["remaining"]:
             self.radar.step_replay()
         self.assertTrue(any(level["broken"] for level in self.radar.state()["snr_levels"]))
-        self.assertEqual(self.radar.state()["alert_history"], [])
         self.radar.action({"action": "snr_levels", "on": False})
         self.assertEqual(self.radar.state()["snr_levels"], [])
+
+    def test_pullback_to_a_broken_level_alerts_once_and_can_be_switched_off(self):
+        def play(*switched_off):
+            radar = RadarRuntime()
+            for change in switched_off:
+                radar.action({**change, "on": False})
+            while radar.state()["replay"]["remaining"]:
+                radar.step_replay()
+            return radar.state()
+        state = play()
+        alerts = [e for e in state["alert_history"] if e["kind"] == "breakout"]
+        self.assertEqual([round(e["price"], 2) for e in alerts], [2503.08, 2507.12, 2512.46, 2511.23, 2515.67])
+        self.assertEqual([e["bull"] for e in alerts], [True, False, True, False, True])     # broken high: back from above
+        self.assertEqual(alerts[0]["at"], "2026-01-01T12:52:00+00:00")                       # when the 12:51 candle closed
+        self.assertTrue(state["snr_auto_on"])
+        for off in ("snr_levels", "snr_level_alerts"):
+            self.assertEqual(play({"action": off})["alert_history"], [])
+        state = play({"action": "snr_auto_kind", "kind": "breakout"})
+        self.assertEqual((state["snr_hit_seq"], state["snr_auto_on"]), (5, False))
+
+    def test_old_pullback_from_before_a_gap_is_no_news(self):
+        radar = self.radar
+        for _ in range(51):                                          # the 12:51 pullback candle is running
+            radar.step_replay()
+        radar.advance_price(radar.price, radar.now + timedelta(minutes=30))
+        self.assertEqual(radar.state()["alert_history"], [])
 
     def test_used_zone_stays_off_until_rearmed_and_waits_for_price_to_leave(self):
         radar = self.radar

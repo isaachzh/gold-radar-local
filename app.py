@@ -6,8 +6,10 @@ import argparse
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import re
+import sys
 import threading
 import time
 from urllib.parse import parse_qs, urlsplit
@@ -414,6 +416,7 @@ class Handler(BaseHTTPRequestHandler):
 
 class RadarServer(ThreadingHTTPServer):
     daemon_threads = True
+    allow_reuse_address = os.name != "nt"      # Windows would let a second copy start on the same port
 
     def server_close(self):
         controller = getattr(self, "controller", None)
@@ -433,7 +436,12 @@ if __name__ == "__main__":
     cli.add_argument("--port", type=int, default=8765)
     cli.add_argument("--open", action="store_true")
     args = cli.parse_args()
-    with make_server(args.port) as server:
+    try:
+        running = make_server(args.port)
+    except OSError:
+        sys.exit(f"Port {args.port} is in use. If Gold Radar is already running, open http://127.0.0.1:{args.port}\n"
+                 f"Otherwise start it on another port: python app.py --port {args.port + 1} --open")
+    with running as server:
         url = f"http://127.0.0.1:{server.server_port}"
         print(f"Gold Radar Local: {url}", flush=True)
         if args.open:

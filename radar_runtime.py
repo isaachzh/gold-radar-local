@@ -93,9 +93,10 @@ class RadarRuntime:
         self.next_id = 1
         self.auto_on = False
         self.auto_tf = "1m"
-        self.auto_kinds = {"zone", "line"}    # which alerts start the reminder by themselves
+        self.auto_kinds = {"zone", "line", "breakout"}    # which alerts start the reminder by themselves
         self.levels_on = True
-        self._levels = (None, [])
+        self.level_alerts_on = True
+        self._levels = (None, [], [])         # candles they were made from, levels, pullbacks of the last candle
 
     def _clock(self):
         return self.now if self.now is not None else datetime.now(timezone.utc)
@@ -175,6 +176,21 @@ class RadarRuntime:
                 self.auto_side = "LONG" if starting[-1]["bull"] else "SHORT"
             for event in RR.advance(self.tools, price, stamp, tick_range):
                 self._record(event)
+            before = self.bars[-1]["dt"] if self.bars else None
+            if self.bars:
+                self.bars = S.apply_tick(self.bars, price, stamp)
+            else:
+                self.bars = [{"dt": stamp.replace(second=0, microsecond=0),
+                              "open": price, "high": price, "low": price, "close": price}]
+            RR.follow(self.tools, self.bars[-1]["dt"])
+            # A candle has just closed (an older one, from before a gap, is no news).
+            if before and timedelta(0) < self.bars[-1]["dt"] - before <= timedelta(minutes=5):
+                pullback = self._pullback()
+                if pullback:
+                    self._record({"kind": "breakout", **pullback, "at": stamp.isoformat(timespec="seconds")})
+                    if "breakout" in self.auto_kinds:
+                        starting = [pullback]
+                        self.auto_on, self.auto_side = True, "LONG" if pullback["bull"] else "SHORT"
             if was_auto and not starting and previous is not None:
                 interval = TF_MINUTES[self.auto_tf] * 60
                 prior_bin = int(previous.timestamp()) // interval
@@ -182,12 +198,6 @@ class RadarRuntime:
                 if bin_now > prior_bin:
                     self._record({"kind": "reminder", "tf": self.auto_tf,
                                   "at": stamp.isoformat(timespec="seconds"), "price": price})
-            if self.bars:
-                self.bars = S.apply_tick(self.bars, price, stamp)
-            else:
-                self.bars = [{"dt": stamp.replace(second=0, microsecond=0),
-                              "open": price, "high": price, "low": price, "close": price}]
-            RR.follow(self.tools, self.bars[-1]["dt"])
             self.now = stamp
             self.price = price
             return deepcopy(events)
@@ -353,17 +363,17 @@ class RadarRuntime:
                 for record in self.zones + self.lines:
                     record["ack_event"] = record["event_seq"]
                 return {"ok": True}
-            if action in ("snr_auto", "snr_levels", "snr_auto_kind"):
+            if action in ("snr_auto", "snr_levels", "snr_level_alerts", "snr_auto_kind"):
                 on = payload.get("on")
                 if not isinstance(on, bool):
                     raise ValueError("Choose On or Off.")
                 if action == "snr_auto_kind":
                     # A running reminder keeps running: this only decides what starts the next one.
-                    if payload.get("kind") not in ("zone", "line"):
-                        raise ValueError("Choose zones or lines.")
+                    if payload.get("kind") not in ("zone", "line", "breakout"):
+                        raise ValueError("Choose zones, lines or breakouts.")
                     (self.auto_kinds.add if on else self.auto_kinds.discard)(payload["kind"])
                 else:
-                    setattr(self, "auto_on" if action == "snr_auto" else "levels_on", on)
+                    setattr(self, {"snr_auto": "auto_on", "snr_levels": "levels_on"}.get(action, "level_alerts_on"), on)
                 return {"ok": True}
             if action == "snr_auto_tf":
                 tf = payload.get("tf")
@@ -389,13 +399,21 @@ class RadarRuntime:
         key = (closed[0]["dt"], closed[-1]["dt"], closed[-1]["close"]) if closed else None
         if key != self._levels[0]:
             bars = [Bar(i, *(row[k] for k in ("open", "high", "low", "close"))) for i, row in enumerate(closed)]
-            found = []
+            found, back = [], []
             for side in ("low", "high") if bars else ():
-                _, _, visible = simulate(bars, side, 0)
+                _, events, visible = simulate(bars, side, 0)
+                back += [{"bull": side == "high", "price": price} for at, kind, price in events
+                         if kind == "RETEST" and at == len(bars) - 1]
                 found += [{"side": side, "price": level.price, "formed": S._iso(closed[level.formed]["dt"]),
                            "broken": level.broken is not None} for level in visible(len(bars) - 1)]
-            self._levels = (key, found)
+            self._levels = (key, found, back)
         return self._levels[1]
+
+    def _pullback(self):
+        """The level price came back to in the candle that just closed, after a real move beyond it. One alert a candle."""
+        if self.levels_on and self.level_alerts_on:
+            self._breakout_levels()
+            return next(iter(self._levels[2]), None)
 
     def candles(self, tf="1m", since=0):
         """`since` = only candles from this time on: what an open page asks for after every quote."""
@@ -417,6 +435,7 @@ class RadarRuntime:
                 "snr_rr": self.tools,
                 "snr_levels": self._breakout_levels() if self.levels_on else [],
                 "snr_levels_on": self.levels_on,
+                "snr_level_alerts_on": self.level_alerts_on,
                 "snr_hit_seq": self.hit_seq,
                 "snr_hit_at": self.hit_at,
                 "snr_acked_seq": self.acked_seq,

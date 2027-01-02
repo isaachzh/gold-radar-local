@@ -1,4 +1,4 @@
-"""Finds swing highs and lows, breakouts and pullbacks. The chart draws these levels; they do not send alerts."""
+"""Finds swing highs and lows, breakouts and pullbacks. The chart draws the levels and a pullback sends an alert."""
 from __future__ import annotations
 
 from dataclasses import dataclass

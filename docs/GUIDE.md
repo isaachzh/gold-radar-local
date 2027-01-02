@@ -8,7 +8,7 @@ All you need to try the demo is Python and a web browser. No account or API key 
 
 1. On GitHub, click the green **Code** button, then **Download ZIP**. Extract the downloaded ZIP and open the extracted project folder.
 2. Install [Python 3.10 or newer](https://www.python.org/downloads/). On Windows, select **Add Python to PATH** if the installer offers it.
-3. **Windows:** Double-click `Start Gold Radar.cmd` in the project folder. **macOS or Linux:** Follow the terminal instructions below.
+3. **Windows:** Double-click `Start Gold Radar.cmd` in the project folder. Windows may warn you about a file from the internet. It is a short text file, so you can read it first. Then choose **Run**, or **More info** and **Run anyway**. The first start also installs the package for streaming prices, which takes a few seconds. **macOS or Linux:** Follow the terminal instructions below.
 4. Your browser should open Gold Radar. If it does not, visit [http://127.0.0.1:8765](http://127.0.0.1:8765) directly. Keep the terminal window open while using the dashboard.
 
 ### Start from a terminal
@@ -24,7 +24,7 @@ python app.py --open
 
 Use `python3` instead of `python` if your macOS or Linux system requires it, or `py -3` with the Windows Python launcher. You should see the local dashboard address printed in the terminal. Press **Ctrl+C** there to stop the app.
 
-If port 8765 is already in use, start Gold Radar with `python app.py --port 8766 --open` instead and visit [http://127.0.0.1:8766](http://127.0.0.1:8766).
+If the app says that port 8765 is in use, Gold Radar is probably already running: open [http://127.0.0.1:8765](http://127.0.0.1:8765). If another program uses the port, start Gold Radar with `python app.py --port 8766 --open` instead and visit [http://127.0.0.1:8766](http://127.0.0.1:8766).
 
 ## Try the offline demo
 
@@ -39,14 +39,22 @@ The demo uses fictional prices. It is the quickest way to see an alert before co
 
 ## Connect live market data
 
-For real-time streaming, install the optional WebSocket dependency. Stop the app with **Ctrl+C**, then run the following commands in the project folder (using your Python command from the previous steps).
+Streaming prices need one small package. `Start Gold Radar.cmd` installs it for you. If you start from a terminal, stop the app with **Ctrl+C**, then run these commands in the project folder (using your Python command from the previous steps).
 
 ```sh
 python -m pip install -r requirements.txt
 python app.py --open
 ```
 
-The offline demo and REST fallback use only the Python standard library and the bundled chart assets.
+If macOS or Linux answers with `externally-managed-environment`, give Gold Radar its own Python environment.
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python app.py --open
+```
+
+Without the package everything still works, but the app asks for a price every two minutes instead of streaming.
 
 1. [Create a Twelve Data account](https://twelvedata.com/register) or sign in to your existing account.
 2. Open [your API keys dashboard](https://twelvedata.com/account/api-keys) and copy your own API key.
@@ -97,7 +105,8 @@ Click the border of a drawing to select it. Drag an edge, a corner or the whole 
 **Beside the chart**
 
 - **Auto reminder** sounds at every new candle after an alert. Choose 1, 3 or 5 minutes.
-- **Breakout levels** shows or hides the levels found by the algorithm on the 1m, 5m and 15m charts. They do not send alerts.
+- **Breakout levels** shows or hides the levels found by the algorithm on the 1m, 5m and 15m charts. A dashed line means the price has closed beyond it.
+- **Breakout alerts** tells you when the price has moved away from a broken level and comes back to it. It looks at finished 1m candles and alerts once.
 
 The two buttons at the right end of the tools open the small window and the full screen. In Chrome and Edge, the small window stays on top of other programs. Other browsers open a normal window.
 
@@ -113,7 +122,7 @@ A new setup appears under **Forming**. **Valid** watches it for the entry and **
 
 - **Prices:** the current source, and **Connect** or **Disconnect**.
 - **Chart colours:** every colour on the chart. **Standard** puts one back, **Reset all** all of them.
-- **What starts the auto reminder:** zones, lines or both.
+- **What starts the auto reminder:** zones, lines and breakouts.
 - **Alerts:** sound and desktop notifications.
 - **Levels from TradingView:** see the [drawing guide](TRADINGVIEW.md).
 
@@ -123,10 +132,11 @@ Gold Radar only watches and alerts. It does not place trades or connect to a bro
 
 | What you see | What to do |
 | --- | --- |
-| Python is unavailable | Install Python and reopen the terminal. On Windows try `py -3 --version`. |
+| Python was not found | Install Python and reopen the terminal. On Windows try `py -3 --version`. |
+| Port 8765 is in use | Gold Radar is already running, or another program uses the port. See [Start from a terminal](#start-from-a-terminal). |
 | The provider rejected this key | Check that you copied the whole key, and your XAU/USD access on Twelve Data. |
 | The request limit was reached | Wait a minute and connect again. Each connection uses several credits of your plan. |
 | Waiting for a price, or No price | Gold does not trade at weekends. Use the demo until the market opens again. On a weekday, check your internet connection. |
-| Every 2 min instead of Live | Install `requirements.txt` and check that your plan includes WebSocket access. |
+| Every 2 min instead of Live | Install the package for streaming prices ([how](#connect-live-market-data)) and check that your plan includes WebSocket access. |
 | Gold Radar has stopped | Start it again. The terminal window has to stay open. |
 | No sound | Click anywhere on the page once. Browsers only allow sound after that. |

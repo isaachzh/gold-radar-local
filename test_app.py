@@ -236,6 +236,10 @@ class LocalServerTests(unittest.TestCase):
         self.assertEqual(self.request("/api/act", "POST", tool)[0], 200)
         self.assertEqual(self.request("/api/state")[1]["snr_rr"][0]["target"], 4324)
 
+    def test_second_copy_cannot_take_over_the_port(self):
+        with self.assertRaises(OSError):
+            make_server(self.server.server_port)
+
     def test_reject_cross_origin_configuration(self):
         code, _ = self.request("/api/feed", "POST", {"mode": "live", "api_key": "TEST_ONLY_VALUE"},
                                origin="https://example.invalid")

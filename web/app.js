@@ -44,8 +44,11 @@ function show(state, macd) {
   document.title = price === '—' ? 'Gold Radar' : `${price} · Gold Radar`;
   setSwitch('auto', state.snr_auto_on);
   setSwitch('levels', state.snr_levels_on);
+  setSwitch('levelalerts', state.snr_level_alerts_on);
+  $('levelalerts').disabled = !state.snr_levels_on;
   setSwitch('kindzone', state.snr_auto_kinds.includes('zone'));
   setSwitch('kindline', state.snr_auto_kinds.includes('line'));
+  setSwitch('kindbreakout', state.snr_auto_kinds.includes('breakout'));
   $('floatauto').textContent = state.snr_auto_on ? `Auto ${state.snr_auto_tf}` : 'Auto off';
   $('floatauto').classList.toggle('on', state.snr_auto_on);
   setHtml('autotfs', ['1m', '3m', '5m'].map(tf =>
@@ -89,7 +92,7 @@ function showFeed() {
 const told = {snr: 0, macd: 0};
 const NAMES = {target: 'Take profit reached', stop: 'Stop loss reached'};
 const alertName = event => event.kind === 'reminder' ? `New ${event.tf} candle` : event.kind === 'rr' ? NAMES[event.level]
-  : `${event.line ? 'Line' : 'Zone'} reached`;
+  : event.kind === 'breakout' ? 'Breakout pullback' : `${event.line ? 'Line' : 'Zone'} reached`;
 
 /** Everything since the last look: a bar on the chart, a sound and a notification. */
 function announce(state, macd, first) {
@@ -299,6 +302,7 @@ const actions = {
   acknowledge() { attempt(async () => { await act({action: 'snr_ack_all'}); await refresh(); }); },
   toggleAuto() { toggle('snr_auto', 'snr_auto_on'); },
   toggleLevels() { toggle('snr_levels', 'snr_levels_on'); },
+  toggleLevelAlerts() { toggle('snr_level_alerts', 'snr_level_alerts_on'); },
   toggleKind({kind}) {
     attempt(async () => { await act({action: 'snr_auto_kind', kind, on: !view.state.snr_auto_kinds.includes(kind)}); await refresh(); });
   },
