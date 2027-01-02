@@ -68,6 +68,10 @@ def synthetic_native_history(step, count):
 REPLAY = (2502, 2505) + tuple(round(demo_price(minute) + 2505 - demo_price(2), 3) for minute in range(3, 241))
 
 
+# What outlives a restart of the live chart. The key and the prices are not in here.
+KEPT = ("zones", "lines", "tools", "next_id", "auto_tf", "auto_kinds", "levels_on", "level_alerts_on")
+
+
 class RadarRuntime:
     def __init__(self, replay=True):
         self.replay = replay
@@ -97,6 +101,19 @@ class RadarRuntime:
         self.levels_on = True
         self.level_alerts_on = True
         self._levels = (None, [], [])         # candles they were made from, levels, pullbacks of the last candle
+
+    def drawings(self):
+        with self._lock:
+            return deepcopy({name: getattr(self, name) for name in KEPT} | {"auto_kinds": sorted(self.auto_kinds)})
+
+    def restore(self, kept):
+        """Put saved drawings back. A level crossed while the app was closed counts at the first new price."""
+        kept = {**kept, "auto_kinds": set(kept["auto_kinds"])}
+        with self._lock:
+            if any(type(kept[name]) is not type(getattr(self, name)) for name in KEPT):
+                raise ValueError("Saved drawings are damaged.")
+            for name in KEPT:
+                setattr(self, name, kept[name])
 
     def _clock(self):
         return self.now if self.now is not None else datetime.now(timezone.utc)

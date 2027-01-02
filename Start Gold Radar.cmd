@@ -11,7 +11,7 @@ echo First start: installing the package for streaming prices...
 %PY% -m pip install --quiet --disable-pip-version-check --retries 0 --timeout 15 -r requirements.txt
 if errorlevel 1 echo Not installed. Gold Radar still works and asks for prices every two minutes.
 :run
-%PY% app.py --open
+%PY% app.py --open %*
 if not errorlevel 1 exit /b 0
 goto failed
 :nopython

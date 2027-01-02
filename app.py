@@ -5,10 +5,13 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import hmac
 import json
 import os
 from pathlib import Path
 import re
+import secrets
+import socket
 import sys
 import threading
 import time
@@ -33,7 +36,9 @@ ASSETS = {"/": "index.html", **{f"/{name}": name for name in (
 class FeedController:
     """Keep live records and fictional replay records in separate, in-memory runtimes."""
 
-    def __init__(self, factory=TwelveDataFeed, poll_seconds=POLL_SECONDS):
+    def __init__(self, factory=TwelveDataFeed, poll_seconds=POLL_SECONDS, saved=None):
+        self._saved = saved                   # file for the live drawings, None = forget them
+        self._saved_shape = None
         self._factory = factory
         self.tv = TradingViewBridge()
         self._poll_seconds = poll_seconds
@@ -114,6 +119,7 @@ class FeedController:
                 except FeedError:
                     # Minute history is still usable if larger intervals are unavailable on this plan.
                     pass
+            self._load_drawings(runtime)
             stamp = None
             try:
                 quote = provider.quote()
@@ -138,11 +144,35 @@ class FeedController:
                 self._message = ("Live XAU/USD quote received. Polling every two minutes." if stamp is not None
                                  else "Historical chart loaded. Waiting for a fresh live quote.")
                 self._update_macd()
+                self._save_drawings()
                 if hasattr(provider, "stream"):
                     self._start_stream(provider, self._generation)
             return self.status()
         finally:
             self._connecting.release()
+
+    def _load_drawings(self, runtime):
+        try:
+            runtime.restore(json.loads(self._saved.read_text("utf-8")))
+        except (AttributeError, OSError, ValueError, KeyError, TypeError):
+            pass                              # nothing saved yet, or not readable: start empty
+
+    def _save_drawings(self):
+        """Write the live drawings when one of them changes, not for every new price."""
+        if self._saved is None or self._mode != "live":
+            return
+        text = json.dumps(self._runtime.drawings())
+        shape = re.sub(r'"(last|last_price|mark)": [^,}]+', "", text)
+        if shape == self._saved_shape:
+            return
+        try:
+            self._saved.parent.mkdir(exist_ok=True)
+            fresh = self._saved.with_suffix(".new")
+            fresh.write_text(text, "utf-8")
+            os.replace(fresh, self._saved)
+            self._saved_shape = shape
+        except OSError:
+            pass                              # a folder without write access: drawings last until the app closes
 
     def _update_macd(self):
         runtime = self._runtime
@@ -181,6 +211,7 @@ class FeedController:
             if streaming:
                 self._last_stream_received = time.monotonic()
             self._update_macd()
+            self._save_drawings()
 
     def _start_stream(self, provider, generation):
         stop = threading.Event()
@@ -253,7 +284,9 @@ class FeedController:
                 if self._mode != "replay" and not self._fresh_quote():
                     raise ValueError("Wait for a fresh live quote before loading alert levels.")
                 self.revision += 1
-                return self.tv.reload(self._runtime, payload)
+                result = self.tv.reload(self._runtime, payload)
+                self._save_drawings()
+                return result
             raise ValueError("Choose a TradingView action.")
 
     def macd_state(self):
@@ -283,6 +316,7 @@ class FeedController:
                     self._generation += 1
                     self._macd = self._replay_macd = MacdRuntime()
                 self._update_macd()
+            self._save_drawings()
             return result
 
     def close(self):
@@ -316,16 +350,31 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(status, "application/json; charset=utf-8",
                    json.dumps(data, ensure_ascii=True, allow_nan=False).encode("utf-8"))
 
+    def local(self):
+        return self.client_address[0] == "127.0.0.1"
+
+    def knows_code(self):
+        wanted = f"radar={self.server.phone_code}".encode()
+        return bool(self.server.phone_code) and any(
+            hmac.compare_digest(part.strip().encode(), wanted) for part in self.headers.get("Cookie", "").split(";"))
+
+    def refuse(self):
+        return self.send_json(403, {"error": "Open the app using its loopback URL." if self.local()
+                                    else "Open the phone address that the computer shows."})
+
     def allowed(self):
         port = self.server.server_port
         host = self.headers.get("Host")
+        if not self.local() and not self.knows_code():
+            return False
         cross_site = self.headers.get("Sec-Fetch-Site") == "cross-site"
         navigation = (
             self.command == "GET" and self.headers.get("Sec-Fetch-Mode") == "navigate"
             and urlsplit(self.path).path in {"/", "/index.html"}
         )
+        names = {"localhost", "127.0.0.1", self.server.phone_address or "localhost"}
         return (
-            host in {f"localhost:{port}", f"127.0.0.1:{port}"}
+            host in {f"{name}:{port}" for name in names}
             and self.headers.get("Origin") in {None, f"http://{host}"}
             and (not cross_site or navigation)
         )
@@ -351,8 +400,16 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection = True
 
     def do_GET(self):
+        code = self.server.phone_code
+        if code and hmac.compare_digest(self.path.encode(), f"/{code}".encode()):
+            self.send_response(303)           # the address typed on the phone: from now on it knows the code
+            self.send_header("Set-Cookie", f"radar={code}; Path=/; HttpOnly; SameSite=Lax")
+            self.send_header("Location", "/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if not self.allowed():
-            return self.send_json(403, {"error": "Open the app using its loopback URL."})
+            return self.refuse()
         route = urlsplit(self.path)
         controller = self.server.controller
         if route.path in ASSETS:
@@ -383,7 +440,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if not self.allowed():
-            return self.send_json(403, {"error": "Open the app using its loopback URL."})
+            return self.refuse()
         route = urlsplit(self.path).path
         if route not in {"/api/act", "/api/feed", "/api/tv", "/api/macd/action"}:
             return self.send_json(404, {"error": "Route unavailable."})
@@ -397,6 +454,8 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(payload, dict):
                 raise ValueError("Expected a JSON object.")
             controller = self.server.controller
+            if route == "/api/feed" and "api_key" in payload and not self.local():
+                return self.send_json(403, {"ok": False, "error": "Enter the key on the computer that runs Gold Radar."})
             if route == "/api/feed":
                 result = controller.configure(payload)
             elif route == "/api/tv":
@@ -416,7 +475,13 @@ class Handler(BaseHTTPRequestHandler):
 
 class RadarServer(ThreadingHTTPServer):
     daemon_threads = True
-    allow_reuse_address = os.name != "nt"      # Windows would let a second copy start on the same port
+    allow_reuse_address = os.name != "nt"
+    phone_address = phone_code = None         # set when a phone in the same Wi-Fi may open the page
+
+    def server_bind(self):
+        if os.name == "nt":                   # Windows would let a second copy start on the same port
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
     def server_close(self):
         controller = getattr(self, "controller", None)
@@ -425,25 +490,41 @@ class RadarServer(ThreadingHTTPServer):
         super().server_close()
 
 
-def make_server(port=8765, controller=None):
-    server = RadarServer(("127.0.0.1", port), Handler)
+def make_server(port=8765, controller=None, phone_address=None):
+    server = RadarServer(("0.0.0.0" if phone_address else "127.0.0.1", port), Handler)
+    if phone_address:
+        server.phone_address, server.phone_code = phone_address, secrets.token_hex(4)
     server.controller = controller or FeedController()
     return server
+
+
+def wifi_address():
+    """This computer's address in its own network. Nothing is sent."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.connect(("192.0.2.1", 9))
+        return probe.getsockname()[0]
 
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description="Run Gold Radar locally.")
     cli.add_argument("--port", type=int, default=8765)
     cli.add_argument("--open", action="store_true")
+    cli.add_argument("--phone", action="store_true", help="also show the page to your phone in the same Wi-Fi")
     args = cli.parse_args()
     try:
-        running = make_server(args.port)
+        address = wifi_address() if args.phone else None
+    except OSError:
+        sys.exit("No network found. Connect this computer to your Wi-Fi first.")
+    try:
+        running = make_server(args.port, FeedController(saved=Path(__file__).with_name("data") / "drawings.json"), address)
     except OSError:
         sys.exit(f"Port {args.port} is in use. If Gold Radar is already running, open http://127.0.0.1:{args.port}\n"
                  f"Otherwise start it on another port: python app.py --port {args.port + 1} --open")
     with running as server:
         url = f"http://127.0.0.1:{server.server_port}"
         print(f"Gold Radar Local: {url}", flush=True)
+        if args.phone:
+            print(f"On your phone, in the same Wi-Fi: http://{address}:{server.server_port}/{server.phone_code}", flush=True)
         if args.open:
             threading.Timer(.5, webbrowser.open, args=(url,)).start()
         try:

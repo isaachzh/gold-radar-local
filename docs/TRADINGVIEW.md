@@ -36,7 +36,7 @@ You can give a rectangle an optional time window using `"active_from": "2026-01-
 - Gold Radar rejects an invalid file as a whole. You can correct the file and reload it again. A new rectangle containing the current market price or a horizontal line placed exactly on the current price cannot be armed yet.
 - You can have up to 20 rectangles and 20 lines, including drawings made directly on the dashboard. An empty drawing list clears the imported drawings in the current mode.
 
-The replay and live alert collections are separate. Your chart link and imported drawings are held by the local process for that session. Keep your own JSON file if you wish to load the same drawings after restarting.
+The replay and live alert collections are separate. Imported live drawings come back after a restart. The chart link and demo drawings last for one session.
 
 ## Reference
 

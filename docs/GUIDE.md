@@ -26,6 +26,16 @@ Use `python3` instead of `python` if your macOS or Linux system requires it, or 
 
 If the app says that port 8765 is in use, Gold Radar is probably already running: open [http://127.0.0.1:8765](http://127.0.0.1:8765). If another program uses the port, start Gold Radar with `python app.py --port 8766 --open` instead and visit [http://127.0.0.1:8766](http://127.0.0.1:8766).
 
+### Open it on your phone
+
+The phone shows the page of your computer, so the app has to keep running there and both need the same Wi-Fi.
+
+1. Start the app with `python app.py --open --phone`. On Windows, `"Start Gold Radar.cmd" --phone` works too.
+2. If the Windows firewall asks, allow Python on **private networks**.
+3. Type the phone address from the terminal into your phone's browser, for example Chrome. It ends with a code that changes at every start.
+
+Connect your Twelve Data key on the computer first. The phone never asks for it. Alerts and sounds come while the page is open on the phone. Tap the page once, because browsers only allow sound after that. Use `--phone` only in a Wi-Fi you trust, because the connection is not encrypted.
+
 ## Try the offline demo
 
 The demo uses fictional prices. It is the quickest way to see an alert before connecting live data.
@@ -77,7 +87,7 @@ Twelve Data lists XAU/USD as a commodity trial symbol. Available history and str
 
 Prices requested every two minutes can miss brief moves. While the gold market is closed, the chart still loads, but there is no fresh price and no alert. The demo works at any time.
 
-Your key stays in memory during the session and is sent only to Twelve Data. Drawings, trades and settings on the server also last for one session. Switching between demo and live prices starts an empty chart. Only your colours, sound choice and timeframe are remembered, in your own browser.
+Your key stays in memory during the session and is sent only to Twelve Data, so you enter it again after a restart. Your live drawings come back then. They are saved in `data/drawings.json` in the project folder. If the price is on the other side of a level than before, the alert comes with the first new price. A move that came and went while the app was closed is missed. MACD trades and demo drawings last for one session. Colours, sounds and timeframe are remembered in your own browser.
 
 ## SNR: the chart
 
@@ -108,7 +118,7 @@ Click the border of a drawing to select it. Drag an edge, a corner or the whole 
 - **Breakout levels** shows or hides the levels found by the algorithm on the 1m, 5m and 15m charts. A dashed line means the price has closed beyond it.
 - **Breakout alerts** tells you when the price has moved away from a broken level and comes back to it. It looks at finished 1m candles and alerts once.
 
-The two buttons at the right end of the tools open the small window and the full screen. In Chrome and Edge, the small window stays on top of other programs. Other browsers open a normal window.
+The two buttons at the right end of the tools open the small window and the full screen. In Chrome and Edge, the small window is an overlay: it stays on top of other programs, and alerts pop up in it with a green frame. Keep it open, because a browser does not let a page open it by itself. Other browsers open a normal window.
 
 ## MACD
 
@@ -123,7 +133,7 @@ A new setup appears under **Forming**. **Valid** watches it for the entry and **
 - **Prices:** the current source, and **Connect** or **Disconnect**.
 - **Chart colours:** every colour on the chart. **Standard** puts one back, **Reset all** all of them.
 - **What starts the auto reminder:** zones, lines and breakouts.
-- **Alerts:** sound and desktop notifications.
+- **Alerts:** sound on or off, one of four sounds for alerts and for reminders, and desktop notifications. Click a sound to hear it.
 - **Levels from TradingView:** see the [drawing guide](TRADINGVIEW.md).
 
 Gold Radar only watches and alerts. It does not place trades or connect to a brokerage account. The Android app and its notification service are not part of this release.
@@ -139,4 +149,5 @@ Gold Radar only watches and alerts. It does not place trades or connect to a bro
 | Waiting for a price, or No price | Gold does not trade at weekends. Use the demo until the market opens again. On a weekday, check your internet connection. |
 | Every 2 min instead of Live | Install the package for streaming prices ([how](#connect-live-market-data)) and check that your plan includes WebSocket access. |
 | Gold Radar has stopped | Start it again. The terminal window has to stay open. |
+| The phone shows nothing | Check that both devices use the same Wi-Fi and that the firewall allows Python on private networks. Type the whole address, with the code. Guest Wi-Fi often blocks this. |
 | No sound | Click anywhere on the page once. Browsers only allow sound after that. |

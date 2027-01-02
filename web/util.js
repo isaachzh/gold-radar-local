@@ -5,6 +5,9 @@ export const $ = id => document.getElementById(id);
 /** True in the small pop-out window (/?float=1): only the chart and a few buttons. */
 export const FLOAT = new URLSearchParams(location.search).has('float');
 
+/** False on a phone that shows the page of a computer in the same Wi-Fi. */
+export const HERE = ['127.0.0.1', 'localhost'].includes(location.hostname);
+
 export function readLocal(key, fallback) {
   try { return localStorage.getItem('goldRadar:' + key) ?? fallback; } catch { return fallback; }
 }

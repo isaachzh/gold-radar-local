@@ -3,7 +3,7 @@ import {applyColors, colorActions, renderColors} from './colors.js';
 import {EDGE, farFromNow, goToNow, loadCandles, queueDraw, setTimeframe, showTimeframe, view} from './chart.js';
 import {drawingActions, keepUnsaved, renderPicked, setTool, startDrawing} from './drawing.js';
 import {loadMacd, macdActions, render as renderMacd} from './macd.js';
-import {$, act, attempt, clockTime, escapeHtml, FLOAT, readLocal, request, say, setHtml, setSwitch, writeLocal} from './util.js';
+import {$, act, attempt, clockTime, escapeHtml, FLOAT, HERE, readLocal, request, say, setHtml, setSwitch, writeLocal} from './util.js';
 
 const PANELS = {snr: 'snrPanel', macd: 'macdPanel', set: 'setPanel'};
 let tab = 'snr', offline = false;
@@ -115,8 +115,8 @@ function announce(state, macd, first) {
   const [title, detail, kind] = fresh.at(-1);
   if (kind === 'macd' || kind === 'reminder') say(`${title} · ${detail}`);
   if (fresh.some(([, , what]) => what !== 'reminder')) stopDemo();
-  if (soundOn()) beep();
-  if (notifyOn() && !FLOAT) new Notification(title, {body: detail, icon: '/icon.png', tag: 'gold-radar'});
+  if (soundOn()) beep(fresh.some(([, , what]) => what !== 'reminder') ? 'alert' : 'reminder');
+  if (notifyOn() && !FLOAT) new Notification(title, {body: detail, icon: '/icon.png', tag: 'gold-radar'}).onclick = () => window.focus();
 }
 
 const soundOn = () => readLocal('sound', 'on') === 'on';
@@ -125,16 +125,26 @@ let audio = null;
 // A browser allows sound only after the first tap on the page.
 document.addEventListener('pointerdown', () => { audio ||= new AudioContext(); if (audio.state === 'suspended') audio.resume(); });
 
-function beep() {
+/** Every sound is a few notes: pitch, start and length in seconds. */
+const SOUNDS = {
+  Chime: [[740, 0, .16], [988, .12, .35]],
+  Bell: [[1047, 0, 1.2], [2094, 0, .7], [3140, 0, .3]],
+  Beeps: [[880, 0, .1], [880, .17, .1], [880, .34, .1]],
+  Alarm: [[988, 0, .2], [740, .2, .2], [988, .4, .2], [740, .6, .2], [988, .8, .2], [740, 1, .2]],
+};
+const soundFor = use => { const name = readLocal(`${use}Sound`); return SOUNDS[name] ? name : 'Chime'; };
+
+function beep(use) {
   if (audio?.state !== 'running') return;
-  const tone = audio.createOscillator(), volume = audio.createGain(), now = audio.currentTime;
-  tone.frequency.setValueAtTime(740, now);
-  tone.frequency.setValueAtTime(988, now + .12);
-  volume.gain.setValueAtTime(.1, now);
-  volume.gain.exponentialRampToValueAtTime(.001, now + .35);
-  tone.connect(volume).connect(audio.destination);
-  tone.start(now);
-  tone.stop(now + .35);
+  for (const [pitch, start, length] of SOUNDS[soundFor(use)]) {
+    const tone = audio.createOscillator(), volume = audio.createGain(), at = audio.currentTime + start;
+    tone.frequency.value = pitch;
+    volume.gain.setValueAtTime(.1, at);
+    volume.gain.exponentialRampToValueAtTime(.001, at + length);
+    tone.connect(volume).connect(audio.destination);
+    tone.start(at);
+    tone.stop(at + length);
+  }
 }
 
 async function toggleNotify() {
@@ -146,6 +156,10 @@ async function toggleNotify() {
 function showChoices() {
   setSwitch('sound', soundOn());
   setSwitch('notify', notifyOn());
+  for (const use of ['alert', 'reminder']) {
+    setHtml(`${use}sounds`, Object.keys(SOUNDS).map(name =>
+      `<button type="button" data-do="chooseSound" data-use="${use}" data-name="${name}" class="${name === soundFor(use) ? 'on' : ''}" aria-pressed="${name === soundFor(use)}">${name}</button>`).join(''));
+  }
 }
 
 /* ---------- Demo ---------- */
@@ -218,6 +232,11 @@ $('connect').addEventListener('submit', event => {
   event.preventDefault();
   const key = $('apikey').value.trim();
   $('apikey').value = '';                                        // never longer on the page than needed
+  if (!HERE) {                                                   // a key does not belong on an open Wi-Fi line
+    $('connecterror').hidden = false;
+    $('connecterror').textContent = 'Enter the key on the computer that runs Gold Radar.';
+    return;
+  }
   setFeed({mode: 'live', api_key: key});
 });
 
@@ -307,6 +326,7 @@ const actions = {
     attempt(async () => { await act({action: 'snr_auto_kind', kind, on: !view.state.snr_auto_kinds.includes(kind)}); await refresh(); });
   },
   reminderTimeframe({tf}) { attempt(async () => { await act({action: 'snr_auto_tf', tf}); await refresh(); }); },
+  chooseSound({use, name}) { writeLocal(`${use}Sound`, name); showChoices(); beep(use); },
   toggleSound() { writeLocal('sound', soundOn() ? 'off' : 'on'); showChoices(); },
   startDemo() { setFeed({mode: 'replay'}); },
   disconnect() { if (confirm('Disconnect? Your zones, lines and tools go away with this session.')) setFeed({mode: 'disconnected'}); },

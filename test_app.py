@@ -1,7 +1,10 @@
 """HTTP and source isolation checks with fictional quotes only."""
 
 from datetime import datetime, timedelta, timezone
+from http.client import HTTPConnection
 import json
+from pathlib import Path
+import tempfile
 import threading
 import time
 import unittest
@@ -10,7 +13,7 @@ from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
-from app import ASSETS, FeedController, make_server
+from app import ASSETS, FeedController, make_server, wifi_address
 from live_feed import FeedError, MAX_QUOTE_AGE
 
 
@@ -239,6 +242,79 @@ class LocalServerTests(unittest.TestCase):
     def test_second_copy_cannot_take_over_the_port(self):
         with self.assertRaises(OSError):
             make_server(self.server.server_port)
+
+    def test_live_drawings_survive_a_restart_without_the_key(self):
+        with tempfile.TemporaryDirectory() as folder:
+            file, prices = Path(folder) / "data" / "drawings.json", [4321.0]
+
+            class Feed(FakeFeed):
+                def quote(self):
+                    return {**super().quote(), "price": prices[0]}
+
+            def start():
+                controller = FeedController(factory=Feed, poll_seconds=3600, saved=file)
+                self.addCleanup(controller.close)
+                return controller
+            first = start()
+            first.configure({"mode": "replay"})
+            first.action({"action": "snr_line_add", "price": 2503})
+            self.assertFalse(file.exists())                         # the demo leaves nothing behind
+            first.configure({"mode": "live", "api_key": "SECRET_TEST_VALUE"})
+            first.action({"action": "snr_add", "low": 4325, "high": 4326})
+            first.action({"action": "snr_line_add", "price": 4300})
+            first.action({"action": "snr_auto_kind", "kind": "line", "on": False})
+            first.close()
+            self.assertNotIn("SECRET", file.read_text("utf-8"))
+            prices[0] = 4330.0                                      # crossed the zone while the app was closed
+            second = start()
+            second.configure({"mode": "live", "api_key": "SECRET_TEST_VALUE"})
+            state = second.state()
+            self.assertEqual([e["zone_id"] for e in state["alert_history"]], [1])
+            self.assertEqual((len(state["snr_lines"]), state["snr_auto_kinds"]), (1, ["breakout", "zone"]))
+            self.assertEqual(second.action({"action": "snr_line_add", "price": 4400})["id"], 3)
+            second.close()
+            third = start()
+            third.configure({"mode": "live", "api_key": "SECRET_TEST_VALUE"})
+            self.assertEqual(third.state()["alert_history"], [])    # a used zone stays used
+            third.close()
+            for broken in ("", "[]", "{}", '{"zones": 1}', file.read_text("utf-8").replace('"zones": [', '"zones": 5, "x": [')):
+                file.write_text(broken, "utf-8")
+                fourth = start()
+                fourth.configure({"mode": "live", "api_key": "SECRET_TEST_VALUE"})
+                self.assertEqual(fourth.state()["snr_zones"], [])
+                fourth.close()
+
+    def test_phone_needs_the_code_and_never_sends_a_key(self):
+        address = wifi_address()
+        server = make_server(0, FeedController(factory=FakeFeed, poll_seconds=3600), address)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        port, code = server.server_port, server.phone_code
+
+        def ask(path, method="GET", payload=None, **headers):
+            connection = HTTPConnection(address, port, timeout=5)
+            if payload is not None:
+                headers |= {"Content-Type": "application/json", "Origin": f"http://{address}:{port}"}
+            connection.request(method, path, json.dumps(payload) if payload is not None else None, headers)
+            answer = connection.getresponse()
+            body = answer.read()
+            connection.close()
+            return answer.status, answer.headers, body
+        for headers in ({}, {"Cookie": "radar=None"}, {"Cookie": "radar="}, {"Host": f"127.0.0.1:{port}"}):
+            self.assertEqual(ask("/api/state", **headers)[0], 403)
+        self.assertEqual(ask("/00000000")[0], 403)
+        status, headers, _ = ask(f"/{code}")
+        cookie = {"Cookie": headers["Set-Cookie"].split(";")[0]}
+        self.assertEqual((status, headers["Location"]), (303, "/"))
+        self.assertIn("HttpOnly", headers["Set-Cookie"])
+        self.assertEqual(ask("/", **cookie)[0], 200)
+        self.assertEqual(ask("/", Host=f"evil.example:{port}", **cookie)[0], 403)
+        self.assertEqual(ask("/api/feed", "POST", {"mode": "replay"}, **cookie)[0], 200)
+        self.assertEqual(ask("/api/act", "POST", {"action": "replay_step"}, **cookie)[0], 200)
+        self.assertEqual(ask("/api/feed", "POST", {"mode": "live", "api_key": "TEST_ONLY_VALUE"}, **cookie)[0], 403)
+        with self.assertRaises(OSError):                            # without --phone nobody else can even connect
+            HTTPConnection(address, self.server.server_port, timeout=2).connect()
 
     def test_reject_cross_origin_configuration(self):
         code, _ = self.request("/api/feed", "POST", {"mode": "live", "api_key": "TEST_ONLY_VALUE"},

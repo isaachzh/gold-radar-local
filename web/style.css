@@ -298,6 +298,7 @@ header { display: flex; align-items: flex-end; justify-content: space-between; g
 .float :is(.readout, .alert-bar, .cancel) { top: 62px; }
 .float .chart-wrap:has(.drawing) .float-bar { pointer-events: none; }     /* while drawing, a finger up there means the chart */
 .float .chart-wrap:has(.drawing) .float-bar button { opacity: .3; }
+.float.hit #tfchip { visibility: hidden; }                                  /* the alert takes its place */
 .float .message { position: absolute; z-index: 30; right: 8px; bottom: 8px; left: 8px; margin: 0; padding: 8px 12px; border-radius: 12px; background: var(--glass); box-shadow: var(--lift); font-size: 12.5px; pointer-events: none; }
 .float .chart-wrap:has(.drawing) ~ .message { bottom: 44px; }
 .float .picked { position: absolute; z-index: 31; right: 8px; bottom: 10px; left: 8px; margin: 0; padding: 8px; border-radius: 15px; background: var(--glass); box-shadow: var(--lift); }
