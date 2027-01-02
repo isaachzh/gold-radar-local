@@ -14,7 +14,8 @@ def _utc(value=None) -> datetime:
         return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
     if isinstance(value, (int, float)):
         return datetime.fromtimestamp(value, tz=timezone.utc)
-    return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    value = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
 def _iso(value=None) -> str:
@@ -271,6 +272,14 @@ def advance(zones: list[dict], bars: list[dict], live_price=None, now=None,
         previous_price = zone.get("last_price")
         if price is not None:
             zone["last_price"] = price
+        # Rearmed while price was inside the zone: it arms at the first price outside it, and that side sets the direction.
+        if zone.get("rearm"):
+            if price is not None and not zone["low"] <= price <= zone["high"]:
+                zone.setdefault("active_from", zone["created"])
+                zone.update(bull=side_for_zone(zone["low"], zone["high"], price), stage="armed",
+                            created=_iso(now), touched_at=None)
+                del zone["rearm"]
+            continue
         if zone.get("touched_at"):
             continue
         # Never replay the part of a candle that happened before this fresh zone was armed.

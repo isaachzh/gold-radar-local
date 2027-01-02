@@ -28,15 +28,14 @@ If port 8765 is already in use, start Gold Radar with `python app.py --port 8766
 
 ## Try the offline demo
 
-Gold Radar uses fictional prices in demo mode. This is the quickest way to try the alert system before connecting live data.
+The demo uses fictional prices. It is the quickest way to see an alert before connecting live data.
 
-1. In Gold Radar, select **Setup → Try offline demo**. If the setup form is already open, click **Try offline demo** directly.
-2. Open **SNR** and select the **1m** chart. The starting fictional price is 2500.
-3. Select **Draw line**, move your cursor to around 2504 on the chart and click to create an alert. You can also draw a zone around this price, with its right edge several candles into the future.
-4. Select **Next price** twice. The fictional price moves to 2502, then 2505, crossing the alert level. Look for the alert in **Recent alerts**.
-5. Select **Acknowledge** to clear the alert indicator. The drawing records one touch until re-armed.
+1. Select **Try the demo without a key**. The starting price is 2500 and the chart opens on **1m**.
+2. Select **Line** below the chart, move the crosshair to about 2504 and click. On a touchscreen, drag to move the crosshair and tap to place the line.
+3. Select **Next price** twice. The price goes to 2502, then to 2505, and jumps straight past your line. The chart gets a green frame, the alert bar shows **Line reached**, and the alert appears under **Recent alerts**.
+4. Select **OK** to clear the alert.
 
-Select **Reset demo** to start again or **Connect live** to enter your API key. **Run detector demo** explores the separate original swing high/low breakout and retest experiment on fictional candles.
+**Play** runs the demo by itself, one minute of prices after the other, and stops at every alert. **Reset** starts it again without your drawings. To use real prices, select **Connect live prices** at the top.
 
 ## Connect live market data
 
@@ -51,41 +50,83 @@ The offline demo and REST fallback use only the Python standard library and the 
 
 1. [Create a Twelve Data account](https://twelvedata.com/register) or sign in to your existing account.
 2. Open [your API keys dashboard](https://twelvedata.com/account/api-keys) and copy your own API key.
-3. In Gold Radar, open **Setup**, paste your key into the connection form and choose **Connect live**.
-4. Wait for the historical candles to load and for the first fresh quote. You can then draw alert levels. **LIVE** means prices are streaming. **LIVE POLL** means prices are fetched periodically instead.
+3. Paste it into the form that Gold Radar shows when it starts, and select **Connect**. From the demo, select **Connect live prices** first.
+4. Wait for the candles and the first fresh price. You can then draw.
 
-![First-launch Twelve Data connection form](setup.png)
+<img src="setup.png" width="420" alt="The form for the Twelve Data key">
+
+The label on the chart shows where the price comes from and how old it is.
+
+| Label | Meaning |
+| --- | --- |
+| **Live · 3s** | Prices are streaming. The last one is 3 seconds old. |
+| **Every 2 min · 40s** | No stream. The app asks for a price every two minutes. |
+| **Waiting for a price** | Connected, but there is no fresh price yet, for example while the market is closed. |
+| **No price** | No fresh price could be loaded. The app keeps trying every two minutes. |
+| **Demo** | Fictional prices. |
 
 Twelve Data lists XAU/USD as a commodity trial symbol. Available history and streaming access depend on your account and current plan. Check [XAU/USD coverage](https://twelvedata.com/exchanges/commodity) and the [WebSocket plan information](https://support.twelvedata.com/en/articles/5194610-websocket-faq) before choosing a subscription. Gold Radar uses your existing key and does not make purchases or change your plan.
 
-If streaming is unavailable, Gold Radar requests a quote every two minutes and periodically fills recent candle history. During a market closure or connection interruption, the chart can display historical candles while the dashboard waits for fresh prices. REST polling may miss brief price changes.
+Prices requested every two minutes can miss brief moves. While the gold market is closed, the chart still loads, but there is no fresh price and no alert. The demo works at any time.
 
-Your key stays in memory during the session and is sent only to Twelve Data. A disconnected or restarted server starts with an empty workspace. Drawings, MACD watches, trades and settings are session-local. Selecting a different feed starts a separate workspace.
+Your key stays in memory during the session and is sent only to Twelve Data. Drawings, trades and settings on the server also last for one session. Switching between demo and live prices starts an empty chart. Only your colours, sound choice and timeframe are remembered, in your own browser.
 
-## SNR workspace
+## SNR: the chart
 
-- **Draw zone** to place a rectangle. Position the crosshair at one corner and click, then position it at the opposite corner and click again. Extend the right edge beyond the latest candle. You can select, move or resize a drawn zone, and pause or re-arm it.
-- **Draw line** to set a horizontal price alert. Move the crosshair to the desired price level and click. On a touchscreen, drag to position the crosshair and tap to place it.
-- Each armed drawing produces one touch alert, including a move past the entire range between sampled prices. The alert stays latched until you re-arm the drawing. The chart marks touched, armed and paused drawings.
-- **Acknowledge** clears the alert indicator. The optional automatic reminder tracks candle boundaries following a touch.
-- Use the timeframe chips, fit and full-screen controls to inspect candles. After connecting in the main dashboard, open [the compact chart](http://127.0.0.1:8765/?float=1#snr) for a smaller browser window with the same feed and drawings.
+**Draw**
 
-### Optional TradingView workflow
+- **Zone:** click one corner, then the opposite one. Put the right edge after the newest candle, because a zone alerts until its right edge.
+- **Line:** click the price.
+- **Risk/reward:** click your entry, then your stop loss. Below the entry is a long trade, above is a short one. The take profit is added at 1 : 1.5.
+- **Without the buttons:** click an empty spot on the chart for a wheel with timeframes and drawing tools. Hold still to read a price, then choose **Draw line** to put an alert there.
 
-The dashboard supports independent operation. To reference your own TradingView chart, expand **TradingView (optional)** and save its chart link. You can import or reload rectangles and horizontal levels from a local JSON file. Gold Radar preserves manual drawings and unchanged imported alert state when reloading. Follow the [TradingView drawing guide](TRADINGVIEW.md) for examples and the supported format. This integration opens your own chart in the browser and loads your local file; it has no access to your TradingView account or browser session.
+**Change**
 
-## MACD workspace
+Click the border of a drawing to select it. Drag an edge, a corner or the whole thing. **Delete** removes it and **Done** closes it. **Esc** and the **Delete** key work too.
 
-The original EMA-52/104 and MACD scanner monitors multiple timeframes using volatility-based conditions. Forming setups can be accepted or skipped. Accepted setups enter an entry-watch list, and a manually recorded trade can be monitored at configured risk, target and break-even price levels. Configure candle-close reminders, adjust the near-zero threshold, and review the timeframe board. The interface offers an explicitly marked test setup so the workflow can be rehearsed.
+**Zones and lines**
 
-Gold Radar provides local monitoring and notifications. It does not submit trades or connect to a brokerage account. The original Android overlay and cloud notification services are outside the local browser release.
+- Each one alerts once. A used zone turns white, a used line fades.
+- **Rearm** makes a used zone ready again. If the price is still inside, it waits until the price has left.
+
+**Risk/reward tool**
+
+- **Auto-fit** keeps the right edge ten candles ahead of the newest one, until the price reaches the stop loss or the take profit. It only ever gets wider. **Stop auto-fit** switches it off for that tool.
+- **Locked 1:1.5** keeps the ratio while you drag. Click it to unlock, then each level moves separately.
+
+**Beside the chart**
+
+- **Auto reminder** sounds at every new candle after an alert. Choose 1, 3 or 5 minutes.
+- **Breakout levels** shows or hides the levels found by the algorithm on the 1m, 5m and 15m charts. They do not send alerts.
+
+The two buttons at the right end of the tools open the small window and the full screen. In Chrome and Edge, the small window stays on top of other programs. Other browsers open a normal window.
+
+## MACD
+
+The scanner looks for MACD setups with the 52 and 104 period moving averages on nine timeframes. **All timeframes** lists what is still missing on each. Click one to open its chart.
+
+A new setup appears under **Forming**. **Valid** watches it for the entry and **Skip** removes it. **Took it** turns it into a trade: type how many points away your stop is, and the app follows it at the stop, the break-even point and the target.
+
+**Remind me before the candle closes** works for any timeframe. The times, the near-zero level and a **Practice setup** are under **MACD settings**. The practice setup lets you try every step without a real signal.
+
+## Settings
+
+- **Prices:** the current source, and **Connect** or **Disconnect**.
+- **Chart colours:** every colour on the chart. **Standard** puts one back, **Reset all** all of them.
+- **What starts the auto reminder:** zones, lines or both.
+- **Alerts:** sound and desktop notifications.
+- **Levels from TradingView:** see the [drawing guide](TRADINGVIEW.md).
+
+Gold Radar only watches and alerts. It does not place trades or connect to a brokerage account. The Android app and its notification service are not part of this release.
 
 ## Troubleshooting
 
 | What you see | What to do |
 | --- | --- |
 | Python is unavailable | Install Python and reopen the terminal. On Windows try `py -3 --version`. |
-| Gold Radar asks to connect | Copy your own key from the Twelve Data API keys page and select **Connect live**. |
-| The connection is rejected | Check the key, your XAU/USD access and API credit limits. The connection form shows the provider error. |
-| Historical chart but no fresh price | Wait for the market/feed to resume. The chart enables new alert drawings after receiving a fresh quote. |
-| LIVE POLL | Install `requirements.txt` and check your plan's WebSocket access if you want streaming. Periodic quotes still work when your REST access is available. |
+| The provider rejected this key | Check that you copied the whole key, and your XAU/USD access on Twelve Data. |
+| The request limit was reached | Wait a minute and connect again. Each connection uses several credits of your plan. |
+| Waiting for a price, or No price | Gold does not trade at weekends. Use the demo until the market opens again. On a weekday, check your internet connection. |
+| Every 2 min instead of Live | Install `requirements.txt` and check that your plan includes WebSocket access. |
+| Gold Radar has stopped | Start it again. The terminal window has to stay open. |
+| No sound | Click anywhere on the page once. Browsers only allow sound after that. |

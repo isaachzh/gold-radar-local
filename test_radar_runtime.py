@@ -4,8 +4,9 @@ import math
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from radar_runtime import BASE, REPLAY, RadarRuntime, algorithm_demo
 from breakout_demo import _demo
+from indicators_lite import indicators
+from radar_runtime import BASE, REPLAY, RadarRuntime
 
 
 class ReplayRuntimeTests(unittest.TestCase):
@@ -101,11 +102,12 @@ class ReplayRuntimeTests(unittest.TestCase):
             for row in bars:
                 self.assertLessEqual(row["low"], min(row["open"], row["close"]))
                 self.assertGreaterEqual(row["high"], max(row["open"], row["close"]))
-        latest = self.radar.state()["indicators"]["1m"]
+        rows = indicators(self.radar._bars_at("1m"))
+        latest = rows[-1]
         self.assertTrue(all(math.isfinite(latest[key]) for key in
                             ("ema52", "ema104", "macd", "signal", "hist", "atr")))
         self.assertAlmostEqual(latest["hist"], latest["macd"] - latest["signal"], places=5)
-        self.assertGreater(latest["bars"], 200)
+        self.assertGreater(len(rows), 200)
 
     def test_reset_is_deterministic_and_snapshots_do_not_mutate_state(self):
         initial = self.radar.state()
@@ -137,16 +139,189 @@ class ReplayRuntimeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             live.step_replay()
 
-    def test_pattern_demo_is_offline_and_both_sides_are_grounded(self):
-        # The original prototype's own breakout/retest checks include a wick
-        # alone, a short excursion, sustained movement, and mirrored highs.
-        _demo()
-        result = algorithm_demo()
-        self.assertEqual([c["side"] for c in result["cases"]], ["low", "high"])
-        for case in result["cases"]:
-            self.assertEqual([e["kind"] for e in case["events"]], ["BREAK", "RETEST"])
-            self.assertLess(case["events"][0]["bar"], case["events"][1]["bar"])
-        self.assertEqual(self.touches(), [])
+    def test_breakout_levels_use_finished_candles_and_never_alert(self):
+        _demo()                 # the detector's own cases: a wick alone, a short excursion, a real move, mirrored highs
+        levels = self.radar.state()["snr_levels"]
+        self.assertEqual({level["side"] for level in levels}, {"low", "high"})
+        lows = {round(row["low"], 3) for row in self.radar.bars[:-1]}
+        self.assertTrue(all(round(level["price"], 3) in lows for level in levels if level["side"] == "low"))
+        while self.radar.state()["replay"]["remaining"]:
+            self.radar.step_replay()
+        self.assertTrue(any(level["broken"] for level in self.radar.state()["snr_levels"]))
+        self.assertEqual(self.radar.state()["alert_history"], [])
+        self.radar.action({"action": "snr_levels", "on": False})
+        self.assertEqual(self.radar.state()["snr_levels"], [])
+
+    def test_used_zone_stays_off_until_rearmed_and_waits_for_price_to_leave(self):
+        radar = self.radar
+        zid = radar.action({"action": "snr_add", "low": 2503, "high": 2504})["id"]
+        for price in (2505, 2502, 2505):
+            radar.action({"action": "replay_tick", "price": price})
+        self.assertEqual(len(self.touches()), 1)
+        radar.action({"action": "snr_rearm", "id": zid})
+        self.assertIsNone(radar.state()["snr_zones"][0]["touched_at"])
+        radar.action({"action": "replay_tick", "price": 2503.5})
+        self.assertEqual(len(self.touches()), 2)
+        radar.action({"action": "snr_rearm", "id": zid})             # price is inside: armed only once it has left
+        self.assertTrue(radar.state()["snr_zones"][0]["rearm"])
+        radar.action({"action": "replay_tick", "price": 2503.6})
+        self.assertEqual(len(self.touches()), 2)
+        radar.action({"action": "replay_tick", "price": 2502})
+        self.assertFalse(radar.state()["snr_zones"][0]["bull"])      # below the zone now, so the next touch is a short
+        radar.action({"action": "replay_tick", "price": 2503.2})
+        self.assertEqual(len(self.touches()), 3)
+
+    def test_zone_moved_onto_the_price_waits_until_price_has_left(self):
+        zid = self.radar.action({"action": "snr_add", "low": 2503, "high": 2504})["id"]
+        self.radar.action({"action": "snr_redraw", "id": zid, "low": 2499, "high": 2501})
+        for price, touches in ((2500.5, 0), (2502, 0), (2501, 1)):
+            self.radar.action({"action": "replay_tick", "price": price})
+            self.assertEqual(len(self.touches()), touches)
+        self.assertTrue(self.radar.state()["snr_zones"][0]["bull"])
+        with self.assertRaises(ValueError):
+            self.radar.action({"action": "snr_add", "low": 2500, "high": 2502})
+
+    def test_newest_candles_alone_match_the_full_history(self):
+        for _ in range(20):
+            self.radar.action({"action": "replay_step"})
+        for tf in ("1m", "15m", "45m", "1h", "4h", "12h"):
+            full, newest = self.radar._bars_at(tf), self.radar._bars_at(tf, last=60)
+            self.assertEqual(newest[-50:], full[-50:], tf)
+            self.assertEqual([row["dt"] for row in full], sorted({row["dt"] for row in full}), tf)
+
+    def test_only_chosen_alerts_start_the_reminder(self):
+        radar = self.radar
+        radar.action({"action": "snr_auto_kind", "kind": "line", "on": False})
+        radar.action({"action": "snr_line_add", "price": 2503})
+        radar.action({"action": "replay_tick", "price": 2504})
+        self.assertEqual(len(self.touches()), 1)
+        self.assertFalse(radar.state()["snr_auto_on"])
+        radar.action({"action": "snr_add", "low": 2505, "high": 2506})
+        radar.action({"action": "replay_tick", "price": 2505.5})
+        self.assertTrue(radar.state()["snr_auto_on"])
+        radar.action({"action": "snr_auto_kind", "kind": "zone", "on": False})
+        self.assertTrue(radar.state()["snr_auto_on"])                # the running one goes on
+        with self.assertRaises(ValueError):
+            radar.action({"action": "snr_auto_kind", "kind": "other", "on": True})
+
+    def test_demo_candles_join_up_and_show_the_way_price_went(self):
+        before = self.radar.candles()["bars"][-1]
+        self.radar.step_replay()
+        last = self.radar.candles()["bars"][-1]
+        self.assertEqual(last["time"], before["time"] + 60)
+        self.assertEqual((last["open"], last["close"]), (before["close"], REPLAY[0]))
+        self.assertTrue(last["low"] < last["open"] and last["high"] > last["close"])
+        self.assertEqual(self.radar.candles("1m", before["time"])["bars"], [before, last])
+
+
+class RiskRewardTests(unittest.TestCase):
+    def setUp(self):
+        self.radar = RadarRuntime()
+
+    def tick(self, price, **more):
+        return self.radar.action({"action": "replay_tick", "price": price, **more})
+
+    def draw(self, entry=2500, stop=2498, start=0, until=5):
+        rid = self.radar.action({"action": "snr_rr_add", "entry": entry, "stop": stop,
+                                 "from": (self.radar.now + timedelta(minutes=start)).isoformat(),
+                                 "until": (self.radar.now + timedelta(minutes=until)).isoformat()})["id"]
+        return rid
+
+    def tool(self):
+        return self.radar.state()["snr_rr"][0]
+
+    def alerts(self):
+        return [(event["level"], event["price"]) for event in self.radar.state()["alert_history"] if event["kind"] == "rr"]
+
+    def test_target_follows_at_one_to_one_and_a_half_and_alerts_once(self):
+        self.draw()
+        self.assertEqual((self.tool()["target"], self.tool()["entered"]), (2503, True))
+        self.tick(2502)
+        self.assertEqual((self.alerts(), self.tool()["mark"]), ([], 2502))
+        self.tick(2506)                                              # jumps over the take profit
+        self.tick(2490)
+        self.assertEqual(self.alerts(), [("target", 2503)])
+        self.assertEqual((self.tool()["done"], self.tool()["mark"]), (True, 2503))
+        self.assertEqual(self.radar.state()["snr_hit_seq"], 1)
+
+    def test_short_tool_and_both_levels_in_one_move_count_as_the_stop(self):
+        self.draw(stop=2502)
+        self.assertEqual(self.tool()["target"], 2497)
+        self.radar.advance_price(2500, BASE + timedelta(minutes=1), (2496, 2503))
+        self.assertEqual(self.alerts(), [("stop", 2502)])
+
+    def test_right_edge_only_gets_wider_and_stops_at_a_level(self):
+        self.draw(until=5)
+        edge = lambda: (datetime.fromisoformat(self.tool()["until"]) - self.radar.bars[-1]["dt"]) / timedelta(minutes=1)
+        self.assertEqual(edge(), 10)
+        self.tick(2501)
+        self.assertEqual(edge(), 10)
+        left = {key: self.tool()[key] for key in ("from", "entry", "stop", "target")}
+        self.radar.action({"action": "snr_rr_move", "id": 1, "until": (BASE + timedelta(minutes=60)).isoformat()})
+        self.tick(2500.5)
+        self.assertEqual(edge(), 58)                                 # wider by hand stays wider
+        self.assertEqual(left, {key: self.tool()[key] for key in left})
+        self.tick(2504)
+        done = self.tool()["until"]
+        for _ in range(70):
+            self.tick(2501)
+        self.assertEqual(self.tool()["until"], done)
+        with self.assertRaises(ValueError):
+            self.radar.action({"action": "snr_rr_set", "id": 1, "fit": True})
+
+    def test_auto_fit_can_be_switched_off_for_one_tool(self):
+        self.draw(until=20)
+        self.draw(until=20)
+        self.radar.action({"action": "snr_rr_set", "id": 1, "fit": False})
+        for _ in range(15):
+            self.tick(2500.5)
+        first, second = self.radar.state()["snr_rr"]
+        self.assertEqual(datetime.fromisoformat(first["until"]), BASE + timedelta(minutes=20))
+        self.assertEqual(datetime.fromisoformat(second["until"]), BASE + timedelta(minutes=25))
+
+    def test_lock_keeps_the_ratio_and_unlock_moves_one_side(self):
+        self.draw()
+        self.radar.action({"action": "snr_rr_set", "id": 1, "locked": False})
+        self.radar.action({"action": "snr_rr_move", "id": 1, "stop": 2499})
+        self.assertEqual((self.tool()["stop"], self.tool()["target"]), (2499, 2503))
+        self.radar.action({"action": "snr_rr_set", "id": 1, "locked": True})
+        self.assertEqual((self.tool()["stop"], self.tool()["target"]), (2499, 2501.5))
+
+    def test_what_happened_before_it_was_drawn_is_shown_but_not_alerted(self):
+        for price in (2504, 2500):
+            self.tick(price)
+        self.draw(start=-2)                                          # from before price went to 2504
+        self.assertEqual((self.tool()["done"], self.tool()["hit"]), (True, "target"))
+        self.tick(2490)
+        self.assertEqual(self.alerts(), [])
+
+    def test_moved_stop_counts_from_now_and_a_finished_tool_can_start_again(self):
+        self.draw()
+        self.tick(2498.5)
+        self.tick(2500.5)
+        self.radar.action({"action": "snr_rr_move", "id": 1, "stop": 2499, "target": 2501.5})
+        self.assertFalse(self.tool()["done"])                        # 2498.5 was before the move
+        self.tick(2498.9)
+        self.assertEqual(self.alerts(), [("stop", 2499)])
+        self.radar.action({"action": "snr_rr_move", "id": 1, "entry": 2498.9, "stop": 2497, "target": 2502,
+                           "from": self.radar.now.isoformat()})
+        self.assertFalse(self.tool()["done"])
+        self.tick(2502)
+        self.assertEqual(self.alerts(), [("stop", 2499), ("target", 2502)])
+
+    def test_impossible_tools_are_refused_and_change_nothing(self):
+        for entry, stop, until in ((2500, 2500, 5), (2500, "x", 5), (2500, None, 5), (-1, 2, 5), (float("nan"), 2, 5), (2500, 2498, 0)):
+            with self.assertRaises(ValueError):
+                self.draw(entry, stop, until=until)
+        self.assertEqual(self.radar.state()["snr_rr"], [])
+        self.draw()
+        before = self.tool()
+        for change in ({"stop": 2501}, {"entry": 2510}, {"from": "soon"}, {"until": BASE.isoformat()}):
+            with self.assertRaises(ValueError):
+                self.radar.action({"action": "snr_rr_move", "id": 1, **change})
+        self.assertEqual(self.tool(), before)
+        self.radar.action({"action": "snr_rr_drop", "id": 1})
+        self.assertEqual(self.radar.state()["snr_rr"], [])
 
 
 if __name__ == "__main__":

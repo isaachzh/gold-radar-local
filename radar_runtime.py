@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 import math
 import threading
 
-import snr_engine as S
 import indicators_lite as indicators
+import rr_tool as RR
+import snr_engine as S
 from breakout_demo import Bar, simulate
 
 TF_MINUTES = {
@@ -16,7 +19,6 @@ TF_MINUTES = {
     "1h": 60, "2h": 120, "3h": 180, "4h": 240, "6h": 360, "12h": 720,
 }
 BASE = datetime(2026, 1, 1, 12, tzinfo=timezone.utc)
-REPLAY = (2502, 2505, 2508, 2494, 2496, 2500, 2506, 2503, 2490, 2501)
 SOURCE = "Dashboard drawing"
 
 
@@ -29,56 +31,41 @@ def clean_price(value, label="Price"):
     return p
 
 
+def demo_price(minute):
+    """Fictional gold: slow and fast waves that all meet at 2500 in minute 0. No random numbers, so every run is the same."""
+    waves = ((14, 610), (8, 97), (5, 13), (2.4, 5), (.9, .52), (.6, .37))
+    return round(2500 + sum(size * math.sin(minute / length) for size, length in waves), 3)
+
+
+def _wick(minute):
+    return round(.15 + .55 * abs(math.sin(minute * 1.7)), 3)
+
+
 def synthetic_history():
     """A fictional intraday sequence. One close per minute, finishing at 2500."""
     rows = []
     for minute in range(-299, 1):
-        dt = BASE + timedelta(minutes=minute)
-        close = round(2500 + 6 * math.sin(minute / 13) + 3 * math.sin(minute / 5), 3)
-        op = rows[-1]["close"] if rows else close
-        rows.append({"dt": dt, "open": op, "high": round(max(op, close) + .4, 3),
-                     "low": round(min(op, close) - .4, 3), "close": close})
+        close, op = demo_price(minute), demo_price(minute - 1)
+        rows.append({"dt": BASE + timedelta(minutes=minute), "open": op, "close": close,
+                     "high": round(max(op, close) + _wick(minute), 3),
+                     "low": round(min(op, close) - _wick(minute + 50), 3)})
     return rows
 
 
+@lru_cache
 def synthetic_native_history(step, count):
-    """Fictional longer history for the original higher-timeframe MACD board."""
+    """Fictional longer history, so the higher timeframes have candles too."""
     rows = []
     for i in range(1-count, 1):
         minute = i*step
-        values = [round(2500 + 6*math.sin(t/13) + 3*math.sin(t/5), 3)
-                  for t in range(minute-step, minute+1)]
+        values = [demo_price(t) for t in range(minute-step, minute+1)]
         rows.append({"dt": BASE+timedelta(minutes=minute), "open": values[0],
                      "high": max(values)+.4, "low": min(values)-.4, "close": values[-1]})
-    return rows
+    return tuple(rows)
 
 
-def algorithm_demo():
-    """The original offline prototype run on two small, mirrored synthetic cases.
-
-    Short three-bar confirmation windows are used for the fixture. The production
-    prototype's defaults are retained in breakout_demo.py. These are offline
-    markers, never routed into the live zone/line notification logic.
-    """
-    down = [12, 11, 10, 9, 8, 7, 6, 5, 6, 7, 8, 9, 10, 9, 8, 7, 6, 4.5]
-    sequence = down + [5, 3, 1.5, 1.2, 2, 3.5, 5.2, 4, 3]
-    rows = []
-    for side in ("low", "high"):
-        values = [2500 + (x if side == "low" else -x) for x in sequence]
-        bars = [Bar(i, p, p + .2, p - .2, p) for i, p in enumerate(values)]
-        levels, events, _ = simulate(bars, side, 0, theta=3, left=3, right=3)
-        rows.append({
-            "side": side,
-            "prices": values,
-            "levels": [{"price": round(lv.price, 3), "formed": lv.formed,
-                        "shown": lv.shown, "broken": lv.broken, "retest": lv.retest}
-                       for lv in levels],
-            "events": [{"bar": index, "kind": kind, "price": round(price, 3)}
-                       for index, kind, price in events],
-        })
-    return {"ok": True, "mode": "offline synthetic prototype",
-            "note": "Uses a three-bar swing confirmation window for this fixture; separate from the live zone-touch engine.",
-            "cases": rows}
+# The demo's next prices, one per minute: two fixed steps for the walkthrough in the guide, then the same waves go on.
+REPLAY = (2502, 2505) + tuple(round(demo_price(minute) + 2505 - demo_price(2), 3) for minute in range(3, 241))
 
 
 class RadarRuntime:
@@ -95,6 +82,7 @@ class RadarRuntime:
         self.now = BASE if self.replay else None
         self.zones = []
         self.lines = []
+        self.tools = []                       # risk/reward tools
         self.history = []
         self.index = 0
         self.hit_seq = 0
@@ -105,8 +93,9 @@ class RadarRuntime:
         self.next_id = 1
         self.auto_on = False
         self.auto_tf = "1m"
-        self.pop_on = True
-        self._analytics = {}
+        self.auto_kinds = {"zone", "line"}    # which alerts start the reminder by themselves
+        self.levels_on = True
+        self._levels = (None, [])
 
     def _clock(self):
         return self.now if self.now is not None else datetime.now(timezone.utc)
@@ -118,13 +107,14 @@ class RadarRuntime:
 
     def _record(self, event):
         self.event_seq += 1
-        if event["kind"] == "touch":
+        if event["kind"] != "reminder":
             self.hit_seq += 1
             self.hit_at = event["at"]
         self.history.append({**event, "seq": self.event_seq})
         self.history = self.history[-200:]
 
-    def _bars_at(self, tf):
+    def _bars_at(self, tf, last=None):
+        """One timeframe's candles, oldest first. `last`: only about that many of the newest, which is much faster."""
         if tf not in TF_MINUTES:
             raise ValueError("Unsupported chart timeframe.")
         if tf == "1m":
@@ -132,10 +122,11 @@ class RadarRuntime:
         minutes = TF_MINUTES[tf]
         base = "1h" if minutes >= 60 else "15m" if minutes >= 15 else None
         if base and self.native[base]:
-            native = self.native[base]
+            native = self.native[base][-last * minutes // TF_MINUTES[base]:] if last else self.native[base]
             latest = indicators.resample(self.bars, TF_MINUTES[base])
             # Preserve historical opening prices/extrema and the latest minute close.
-            combined = S.merge_bars(latest, native, keep=5000)
+            both = bisect_left(native, latest[0]["dt"], key=lambda row: row["dt"]) if latest else len(native)
+            combined = [*native[:both], *S.merge_bars(latest, native[both:])][-5000:]
             current = {row["dt"]: row for row in combined}
             for row in latest:
                 if row["dt"] >= native[-1]["dt"]:
@@ -145,30 +136,15 @@ class RadarRuntime:
             return indicators.resample(list(current.values()), minutes)
         return indicators.resample(self.bars, minutes)
 
-    def _latest_indicators(self):
-        if not self._analytics:
-            for tf in TF_MINUTES:
-                rows = indicators.indicators(self._bars_at(tf))
-                if rows:
-                    last = rows[-1]
-                    self._analytics[tf] = {
-                        key: round(last[key], 6) if last[key] is not None else None
-                        for key in ("ema52", "ema104", "macd", "signal", "hist", "amp", "atr")
-                    }
-                    self._analytics[tf]["bars"] = len(rows)
-        return self._analytics
-
     def load_history(self, rows, tf="1m"):
         """Load provider OHLC without evaluating alerts against past market prices."""
         with self._lock:
             if tf in self.native:
                 self.native[tf] = S.merge_bars(self.native[tf], rows, keep=5000)
-                self._analytics = {}
                 return
             self.bars = S.merge_bars(self.bars, rows, preserve_after=self.now.replace(second=0, microsecond=0) if self.now else None)
             if self.now is None and self.bars:
                 self.price = self.bars[-1]["close"]
-            self._analytics = {}
 
     def advance_price(self, price, now=None, tick_range=None, *, allow_same_timestamp=False):
         with self._lock:
@@ -193,10 +169,13 @@ class RadarRuntime:
             was_auto = self.auto_on
             for event in events:
                 self._record(event)
-            if events:
+            starting = [e for e in events if ("line" if e.get("line") else "zone") in self.auto_kinds]
+            if starting:
                 self.auto_on = True
-                self.auto_side = "LONG" if events[-1]["bull"] else "SHORT"
-            if was_auto and not events and previous is not None:
+                self.auto_side = "LONG" if starting[-1]["bull"] else "SHORT"
+            for event in RR.advance(self.tools, price, stamp, tick_range):
+                self._record(event)
+            if was_auto and not starting and previous is not None:
                 interval = TF_MINUTES[self.auto_tf] * 60
                 prior_bin = int(previous.timestamp()) // interval
                 bin_now = int(stamp.timestamp()) // interval
@@ -208,9 +187,9 @@ class RadarRuntime:
             else:
                 self.bars = [{"dt": stamp.replace(second=0, microsecond=0),
                               "open": price, "high": price, "low": price, "close": price}]
+            RR.follow(self.tools, self.bars[-1]["dt"])
             self.now = stamp
             self.price = price
-            self._analytics = {}
             return deepcopy(events)
 
     def reset_replay(self):
@@ -226,7 +205,11 @@ class RadarRuntime:
                 raise ValueError("This action is only available in replay.")
             if self.index >= len(REPLAY):
                 return {"ok": True, "end": True, "price": self.price, "events": []}
-            events = self.advance_price(REPLAY[self.index])
+            previous, price, minute = self.price, REPLAY[self.index], self.index + 1
+            span = (round(min(previous, price) - _wick(minute + 50), 3), round(max(previous, price) + _wick(minute), 3))
+            events = self.advance_price(price, tick_range=span)
+            # One replay price stands for a whole minute, so its candle shows the way there.
+            self.bars[-1].update(open=previous, low=span[0], high=span[1])
             self.index += 1
             return {"ok": True, "price": self.price, "events": events,
                     "index": self.index, "end": self.index >= len(REPLAY)}
@@ -265,10 +248,16 @@ class RadarRuntime:
         high = clean_price(payload.get("high"), "Zone high")
         start, end = self._window(payload, existing)
         zid = existing["id"] if existing is not None else self.next_id
-        return S.new_zone(low, high, self._quote_required(), zid, self._clock(),
+        price = self._quote_required()
+        # A zone moved onto the price waits until price has left it. A new one is refused there.
+        waits = existing is not None and low <= price <= high
+        zone = S.new_zone(low, high, high + 1 if waits else price, zid, self._clock(),
                           active_from=start, active_until=end,
                           source=(existing or {}).get("source", SOURCE),
                           source_id=(existing or {}).get("source_id"))
+        if waits:
+            zone.update(rearm=True, last_price=price)
+        return zone
 
     def _new_line(self, payload, existing=None):
         price = clean_price(payload.get("price"), "Line price")
@@ -292,8 +281,6 @@ class RadarRuntime:
                     raise ValueError("This action is only available in replay.")
                 events = self.advance_price(payload.get("price"))
                 return {"ok": True, "price": self.price, "events": events}
-            if action == "algorithm_demo":
-                return algorithm_demo()
 
             if action in ("snr_add", "snr_line_add"):
                 records = self.zones if action == "snr_add" else self.lines
@@ -314,6 +301,34 @@ class RadarRuntime:
                     replacement = (self._new_line(payload, record) if line_type
                                    else self._new_zone(payload, record))
                     records[records.index(record)] = replacement
+                return {"ok": True}
+            if action == "snr_rearm":
+                # The engine arms it at the first price outside the zone, which is this one unless price is inside.
+                zone = self._find(self.zones, payload.get("id"))
+                if zone.get("active_until") and S._utc(zone["active_until"]) <= self._clock():
+                    raise ValueError("The zone ends in the past. Extend its right edge.")
+                zone.update(status="armed", rearm=True)
+                S.advance([zone], [], self._quote_required(), self._clock())
+                return {"ok": True}
+            if action == "snr_rr_add":
+                if len(self.tools) >= 20:
+                    raise ValueError("20 alerts of each type is the limit.")
+                tool = RR.new_tool(self.next_id, payload.get("entry"), payload.get("stop"), payload.get("from"),
+                                   payload.get("until"), self.bars, self._quote_required())
+                self.next_id += 1
+                self.tools.append(tool)
+                RR.follow([tool], self.bars[-1]["dt"])
+                return {"ok": True, "id": tool["id"], "done": tool["done"]}
+            if action in ("snr_rr_move", "snr_rr_set", "snr_rr_drop"):
+                tool = self._find(self.tools, payload.get("id"))
+                if action == "snr_rr_drop":
+                    self.tools.remove(tool)
+                    return {"ok": True}
+                if action == "snr_rr_move":
+                    RR.move(tool, payload, self.bars, self._quote_required())
+                else:
+                    RR.choose(tool, payload.get("fit"), payload.get("locked"), self.bars, self._quote_required())
+                RR.follow([tool], self.bars[-1]["dt"])
                 return {"ok": True}
             if action in ("snr_stop", "snr_resume", "snr_ack",
                           "snr_line_stop", "snr_line_resume", "snr_line_ack"):
@@ -338,14 +353,17 @@ class RadarRuntime:
                 for record in self.zones + self.lines:
                     record["ack_event"] = record["event_seq"]
                 return {"ok": True}
-            if action in ("snr_auto", "snr_pop"):
+            if action in ("snr_auto", "snr_levels", "snr_auto_kind"):
                 on = payload.get("on")
                 if not isinstance(on, bool):
                     raise ValueError("Choose On or Off.")
-                if action == "snr_auto":
-                    self.auto_on = on
+                if action == "snr_auto_kind":
+                    # A running reminder keeps running: this only decides what starts the next one.
+                    if payload.get("kind") not in ("zone", "line"):
+                        raise ValueError("Choose zones or lines.")
+                    (self.auto_kinds.add if on else self.auto_kinds.discard)(payload["kind"])
                 else:
-                    self.pop_on = on
+                    setattr(self, "auto_on" if action == "snr_auto" else "levels_on", on)
                 return {"ok": True}
             if action == "snr_auto_tf":
                 tf = payload.get("tf")
@@ -365,54 +383,54 @@ class RadarRuntime:
     def _label(self):
         return "Fictional replay" if self.replay else "Twelve Data XAU/USD"
 
-    def candles(self, tf="1m"):
+    def _breakout_levels(self):
+        """Swing levels from breakout_demo.py on the last five hours of finished one-minute candles."""
+        closed = self.bars[-301:-1]
+        key = (closed[0]["dt"], closed[-1]["dt"], closed[-1]["close"]) if closed else None
+        if key != self._levels[0]:
+            bars = [Bar(i, *(row[k] for k in ("open", "high", "low", "close"))) for i, row in enumerate(closed)]
+            found = []
+            for side in ("low", "high") if bars else ():
+                _, _, visible = simulate(bars, side, 0)
+                found += [{"side": side, "price": level.price, "formed": S._iso(closed[level.formed]["dt"]),
+                           "broken": level.broken is not None} for level in visible(len(bars) - 1)]
+            self._levels = (key, found)
+        return self._levels[1]
+
+    def candles(self, tf="1m", since=0):
+        """`since` = only candles from this time on: what an open page asks for after every quote."""
         with self._lock:
             rows = [{"time": int(row["dt"].timestamp()),
                      **{key: row[key] for key in ("open", "high", "low", "close")}}
-                    for row in self._bars_at(tf)]
+                    for row in self._bars_at(tf) if row["dt"].timestamp() >= since]
             return {"bars": rows, "tf": tf, "feed": self._label(), "price": self.price,
                     "live_age": self._age(), "provider_age": self._age(),
                     "live_source": self._label()}
 
     def state(self):
         with self._lock:
-            results = self._latest_indicators()
-            board = []
-            for tf, row in results.items():
-                atr = row["atr"]
-                gap = abs(row["ema52"] - row["ema104"])
-                board.append({"tf": tf, **row, "price": self.price, "tracking": False,
-                              "bull": row["ema52"] > row["ema104"],
-                              "blocked": ["Indicators only"], "touching": False,
-                              "in_band": False, "macd_abs": round(abs(row["macd"]), 3),
-                              "nz_level": "—", "ema_gap": round(gap, 3),
-                              "gap_atr": round(gap / atr, 3) if atr else 0, "atr_pts": atr})
             stamp = self._clock().timestamp()
             return deepcopy({
                 "mode": "replay" if self.replay else "live",
                 "snr_zones": self.zones,
                 "snr_lines": self.lines,
+                "snr_rr": self.tools,
+                "snr_levels": self._breakout_levels() if self.levels_on else [],
+                "snr_levels_on": self.levels_on,
                 "snr_hit_seq": self.hit_seq,
                 "snr_hit_at": self.hit_at,
                 "snr_acked_seq": self.acked_seq,
                 "snr_auto_on": self.auto_on,
                 "snr_auto_tf": self.auto_tf,
                 "snr_auto_side": self.auto_side,
-                "snr_pop_on": self.pop_on,
-                "snr_alerts": self.history,
+                "snr_auto_kinds": sorted(self.auto_kinds),
                 "alert_history": self.history,
-                "alerts": self.history,
-                "watches": [],
-                "trades": [],
-                "board": board,
-                "indicators": results,
                 "meta": {
                     "mode": "replay" if self.replay else "live",
                     "now": stamp, "feed": self._label(), "last_data": self.now.timestamp() if self.now else 0,
                     "snr_chart_price": self.price, "live_price": self.price,
                     "snr_chart_age": self._age(), "snr_chart_provider_age": self._age(),
                     "snr_chart_feed": self._label(), "live_age": self._age(),
-                    "market_closed": False, "macd_muted": True,
                 },
                 "replay": {"index": self.index, "total": len(REPLAY), "remaining": len(REPLAY) - self.index,
                            "next_price": REPLAY[self.index] if self.replay and self.index < len(REPLAY) else None},

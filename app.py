@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import re
 import threading
 import time
 from urllib.parse import parse_qs, urlsplit
@@ -20,16 +21,11 @@ from tv_bridge import TradingViewBridge
 WEB = Path(__file__).resolve().parent / "web"
 MAX_BODY = 32768
 POLL_SECONDS = 120
-ASSETS = {
-    "/": ("index.html", "text/html; charset=utf-8"),
-    "/index.html": ("index.html", "text/html; charset=utf-8"),
-    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
-    "/macd.js": ("macd.js", "text/javascript; charset=utf-8"),
-    "/style.css": ("style.css", "text/css; charset=utf-8"),
-    "/vendor/lightweight-charts.js": (
-        "vendor/lightweight-charts.js", "text/javascript; charset=utf-8"
-    ),
-}
+KINDS = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
+         ".css": "text/css; charset=utf-8", ".png": "image/png"}
+ASSETS = {"/": "index.html", **{f"/{name}": name for name in (
+    "index.html", "style.css", "icon.png", "app.js", "chart.js", "drawing.js", "colors.js", "macd.js", "util.js",
+    "vendor/lightweight-charts.js")}}
 
 
 class FeedController:
@@ -54,6 +50,7 @@ class FeedController:
         self._stream_stop = None
         self._stream_state = "off"
         self._last_stream_received = 0.0
+        self.revision = 0                     # goes up with every change an open page should hear about
         self._status = "disconnected"
         self._message = "Connect your Twelve Data key to load the XAU/USD chart."
         self._worker = threading.Thread(target=self._poll, daemon=True)
@@ -89,6 +86,7 @@ class FeedController:
                 self._mode = mode
                 self._last_provider_ts = None
                 self._last_provider_price = None
+                self.revision += 1
                 self._status = mode
                 self._message = ("Fictional replay. No API key or internet connection needed." if mode == "replay"
                                  else "Connect your Twelve Data key to load the XAU/USD chart.")
@@ -131,6 +129,7 @@ class FeedController:
                 self._runtime = runtime
                 self._macd = MacdRuntime()
                 self._mode = "live"
+                self.revision += 1
                 self._last_provider_ts = stamp
                 self._last_provider_price = runtime.price if stamp is not None else None
                 self._status = "connected" if stamp is not None else "waiting"
@@ -145,7 +144,8 @@ class FeedController:
 
     def _update_macd(self):
         runtime = self._runtime
-        self._macd.update({tf: runtime._bars_at(tf) for tf in SCAN_TFS}, runtime.now,
+        # 500 candles are plenty for the slowest average (104) to settle.
+        self._macd.update({tf: runtime._bars_at(tf, last=500)[-500:] for tf in SCAN_TFS}, runtime.now,
                           runtime.price, evaluate=self._mode == "replay" or self._fresh_quote())
 
     def _stop_stream(self):
@@ -173,6 +173,7 @@ class FeedController:
             self._runtime.advance_price(price, datetime.fromtimestamp(stamp, timezone.utc),
                                         allow_same_timestamp=streaming)
             self._last_provider_ts, self._last_provider_price = stamp, price
+            self.revision += 1
             self._status = "connected"
             self._message = "Live XAU/USD stream received." if streaming else "Live XAU/USD quote received (REST polling)."
             if streaming:
@@ -235,11 +236,12 @@ class FeedController:
             result = self._runtime.state()
             result["mode"] = result["meta"]["mode"] = self._mode
             result["feed_setup"] = self.status()
+            result["session"] = self._generation      # another number = other prices: the page starts its chart anew
             return result
 
-    def candles(self, tf):
+    def candles(self, tf, since=0):
         with self._lock:
-            return self._runtime.candles(tf)
+            return self._runtime.candles(tf, since)
 
     def tv_action(self, payload):
         with self._lock:
@@ -248,6 +250,7 @@ class FeedController:
             if payload.get("action") == "reload":
                 if self._mode != "replay" and not self._fresh_quote():
                     raise ValueError("Wait for a fresh live quote before loading alert levels.")
+                self.revision += 1
                 return self.tv.reload(self._runtime, payload)
             raise ValueError("Choose a TradingView action.")
 
@@ -257,6 +260,7 @@ class FeedController:
 
     def macd_action(self, payload):
         with self._lock:
+            self.revision += 1
             return self._macd.action(payload)
 
     def action(self, payload):
@@ -267,11 +271,14 @@ class FeedController:
             if self._mode != "replay" and name.startswith("replay_"):
                 raise ValueError("Return to Replay to use fictional prices.")
             if (self._mode != "replay" and not self._fresh_quote() and
-                    name in ("snr_add", "snr_line_add", "snr_redraw", "snr_line_move", "snr_resume", "snr_line_resume")):
+                    name in ("snr_add", "snr_line_add", "snr_redraw", "snr_line_move", "snr_resume", "snr_line_resume",
+                             "snr_rearm", "snr_rr_add", "snr_rr_move")):
                 raise ValueError("Wait for a fresh live quote before arming or editing an alert.")
             result = self._runtime.action(payload)
+            self.revision += 1
             if name.startswith("replay_"):
                 if name == "replay_reset":
+                    self._generation += 1
                     self._macd = self._replay_macd = MacdRuntime()
                 self._update_macd()
             return result
@@ -296,9 +303,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy",
-                         "default-src 'self'; script-src 'self'; script-src-attr 'unsafe-inline'; "
+                         "default-src 'self'; script-src 'self'; "
                          "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
-                         "connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+                         "connect-src 'self'; object-src 'none'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(content)
@@ -321,17 +328,34 @@ class Handler(BaseHTTPRequestHandler):
             and (not cross_site or navigation)
         )
 
+    def stream(self):
+        """Server-sent events: one short line whenever something changed, so an open page never has to guess."""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        controller, seen, quiet = self.server.controller, None, 0
+        try:
+            while not controller._stopped.wait(.1):
+                quiet += 1
+                if controller.revision != seen:
+                    seen, quiet = controller.revision, 0
+                    self.wfile.write(f"data: {seen}\n\n".encode())
+                elif quiet >= 100:                # now and then, to notice a closed page
+                    quiet = 0
+                    self.wfile.write(b": still here\n\n")
+        except OSError:
+            pass
+        self.close_connection = True
+
     def do_GET(self):
         if not self.allowed():
             return self.send_json(403, {"error": "Open the app using its loopback URL."})
         route = urlsplit(self.path)
         controller = self.server.controller
         if route.path in ASSETS:
-            filename, kind = ASSETS[route.path]
-            target = WEB / filename
-            if not target.is_file():
-                return self.send_json(404, {"error": "Asset unavailable."})
-            return self.reply(200, kind, target.read_bytes())
+            target = WEB / ASSETS[route.path]
+            return self.reply(200, KINDS[target.suffix], target.read_bytes())
         try:
             if route.path == "/healthz":
                 return self.send_json(200, {"status": "ready"})
@@ -344,8 +368,13 @@ class Handler(BaseHTTPRequestHandler):
             if route.path == "/api/macd/state":
                 return self.send_json(200, controller.macd_state())
             if route.path == "/api/snr/candles":
-                tf = parse_qs(route.query).get("tf", ["1m"])[0]
-                return self.send_json(200, controller.candles(tf))
+                query = parse_qs(route.query)
+                since = query.get("since", ["0"])[0]
+                if not re.fullmatch(r"\d{1,12}", since, re.ASCII):
+                    raise ValueError("Choose a valid time.")
+                return self.send_json(200, controller.candles(query.get("tf", ["1m"])[0], int(since)))
+            if route.path == "/api/live":
+                return self.stream()
             return self.send_json(404, {"error": "Page unavailable."})
         except ValueError as exc:
             return self.send_json(400, {"error": str(exc)})

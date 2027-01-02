@@ -7,9 +7,10 @@ import time
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
+from urllib.parse import quote
 from urllib.request import Request, urlopen
 
-from app import FeedController, make_server
+from app import ASSETS, FeedController, make_server
 from live_feed import FeedError, MAX_QUOTE_AGE
 
 
@@ -76,6 +77,8 @@ class LocalServerTests(unittest.TestCase):
         self.assertEqual(self.request("/api/feed", "POST", {"mode": "replay"})[0], 200)
         self.assertTrue(self.request("/api/snr/candles?tf=1m")[1]["bars"])
         self.assertEqual(self.request("/api/act", "POST", {"action": "replay_step"})[0], 200)
+        for asset in ASSETS:
+            self.assertEqual(self.request(asset)[0], 200, asset)
         for unsafe in ("/.env", "/data/state.json", "/../app.py", "/vendor/../../app.py"):
             self.assertEqual(self.request(unsafe)[0], 404)
 
@@ -207,6 +210,31 @@ class LocalServerTests(unittest.TestCase):
         code, result = self.request("/api/tv", "POST", {"action": "reload", "drawings": [{"id": "fixture", "type": "horizontal_line", "price": 2504}]})
         self.assertEqual(code, 200)
         self.assertEqual(result["imported"], 1)
+
+    def test_open_page_hears_about_changes_and_asks_for_new_candles_only(self):
+        with urlopen(self.url + "/api/live", timeout=5) as live:
+            self.assertEqual(live.headers["Content-Type"], "text/event-stream")
+            first = live.readline()
+            self.assertTrue(first.startswith(b"data: "))
+            live.readline()
+            self.request("/api/feed", "POST", {"mode": "replay"})
+            self.assertNotEqual(live.readline(), first)
+        bars = self.request("/api/snr/candles?tf=1m")[1]["bars"]
+        self.request("/api/act", "POST", {"action": "replay_step"})
+        fresh = self.request(f"/api/snr/candles?tf=1m&since={bars[-1]['time']}")[1]["bars"]
+        self.assertEqual([row["time"] for row in fresh], [bars[-1]["time"], bars[-1]["time"] + 60])
+        for bad in ("-1", "x", "1e9", "\u0661"):
+            self.assertEqual(self.request(f"/api/snr/candles?since={quote(bad)}")[0], 400)
+
+    def test_risk_reward_tool_needs_a_fresh_quote(self):
+        self.request("/api/feed", "POST", {"mode": "live", "api_key": "TEST_ONLY_VALUE"})
+        now = datetime.now(timezone.utc)
+        tool = {"action": "snr_rr_add", "entry": 4321, "stop": 4319, "from": now.isoformat(),
+                "until": (now + timedelta(minutes=5)).isoformat()}
+        with patch.object(self.controller._runtime, "_age", return_value=MAX_QUOTE_AGE+1):
+            self.assertEqual(self.request("/api/act", "POST", tool)[0], 400)
+        self.assertEqual(self.request("/api/act", "POST", tool)[0], 200)
+        self.assertEqual(self.request("/api/state")[1]["snr_rr"][0]["target"], 4324)
 
     def test_reject_cross_origin_configuration(self):
         code, _ = self.request("/api/feed", "POST", {"mode": "live", "api_key": "TEST_ONLY_VALUE"},

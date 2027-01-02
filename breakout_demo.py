@@ -1,4 +1,4 @@
-"""Original offline swing-level breakout and retest detector; not a live alert rule."""
+"""Finds swing highs and lows, breakouts and pullbacks. The chart draws these levels; they do not send alerts."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -96,7 +96,7 @@ def simulate(bars, side, start, theta=THETA, left=LEFT, right=RIGHT, show=SHOW):
 
     for i, b in enumerate(bars):
         while pending and pending[0].shown <= i:
-            known.append(pending.pop(0))    # every obvious swing is its own level (no merging: no merging)
+            known.append(pending.pop(0))    # every obvious swing is its own level (no merging)
         on_screen = live(i - 1) if i else []
         for lv in known:
             if lv.shown >= i or lv.retest is not None:

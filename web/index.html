@@ -1,242 +1,153 @@
 <!doctype html>
-<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gold Radar</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/style.css"></head><body>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0a0a0b">
+<title>Gold Radar</title>
+<link rel="icon" href="/icon.png">
+<link rel="stylesheet" href="/style.css">
+<script src="/vendor/lightweight-charts.js" defer></script>
+<script src="/app.js" type="module"></script>
+</head>
+<body>
   <header>
-    <div class="brand"><span class="pulse" id="pulse"></span>GOLD RADAR</div>
-    <div style="text-align:right">
-      <div class="px" id="price">—</div>
-      <div class="why" id="batt" style="font-size:11px"></div>
+    <div>
+      <div class="name"><span class="dot" id="dot"></span>Gold</div>
+      <div class="price" id="price">—</div>
     </div>
+    <button type="button" class="solid" id="connectbutton" data-do="openConnect" hidden>Connect live prices</button>
   </header>
-  <div class="row connection-row"><div class="sub" id="sub">connecting…</div><button class="chip" type="button" id="setupButton" onclick="toggleFeedSetup()" aria-expanded="false">⚙ Setup</button></div>
+  <div class="trouble" id="trouble" role="alert" hidden></div>
 
-  <nav class="mode-tabs" aria-label="Radar strategy">
-    <button type="button" class="mode-tab active" id="tabmacd" onclick="showMode('macd')">MACD</button>
-    <button type="button" class="mode-tab" id="tabsnr" onclick="showMode('snr')">SNR</button>
+  <nav class="segments tabs" aria-label="Pages">
+    <button type="button" class="on" id="tabsnr" data-do="showTab" data-tab="snr">SNR</button>
+    <button type="button" id="tabmacd" data-do="showTab" data-tab="macd">MACD</button>
+    <button type="button" id="tabset" data-do="showTab" data-tab="set">Settings</button>
   </nav>
 
-  <section id="localSetup">
-    <div id="feedSetup" class="card setup-panel" hidden>
-      <div class="row"><b>Connect Twelve Data</b><span class="why">XAU/USD</span></div>
-      <p id="feedMessage" role="status">Connect your Twelve Data key.</p>
-      <p class="section-detail">Sign in or create a Twelve Data account, copy your API key, and connect it here to load live gold prices and chart history.</p>
-      <p class="section-detail"><a href="https://twelvedata.com/account/api-keys" target="_blank" rel="noopener noreferrer">Get your Twelve Data API key ↗</a> · <a href="https://twelvedata.com/exchanges/commodity" target="_blank" rel="noopener noreferrer">Check XAU/USD access ↗</a></p>
-      <form class="setup-row" id="feedForm" onsubmit="configureLive(event)">
-        <input id="feedKey" type="password" placeholder="Your API key" aria-label="Twelve Data API key" autocomplete="off" required>
-        <button type="submit">Connect live</button>
-      </form>
-      <p id="feedError" class="feed-error" role="alert" hidden></p>
-      <p class="section-detail">Your key stays in memory while the app runs. Disconnecting or switching sources clears the current live session.</p>
-      <div class="setup-row"><button type="button" id="demoButton" onclick="configureReplay()">Try offline demo</button><button type="button" id="disconnectButton" onclick="disconnectFeed()" hidden>Disconnect</button></div>
-      <p class="section-detail" id="demoHelp">The optional demo uses fictional prices so you can try the dashboard before connecting.</p>
-    </div>
-    <div id="connectionPrompt" class="card connection-prompt" hidden><div class="row"><div><b>Connect market data</b><p class="section-detail">Add your Twelve Data API key to use the live gold chart.</p></div><button class="b-primary" type="button" onclick="setFeedSetup(true)">Connect</button></div></div>
-    <div id="replayControls" class="card" hidden>
-      <div class="row"><b>Offline demo · fictional prices</b><button class="chip" type="button" onclick="setFeedSetup(true)">Connect live</button></div>
-      <div class="setup-row"><button type="button" id="replayStep" onclick="replayStep()">Next price</button><button type="button" onclick="replayReset()">Reset demo</button><span id="replayStatus" role="status"></span></div>
-    </div>
-    <div id="localAlert" class="inline-alert" role="alert" hidden></div>
-  </section>
-  <main class="mode-panel" id="macdPanel">
-
-  <div id="banner"></div>
-  <div id="night"></div>
-  <div id="macdnotice" role="status" aria-live="polite"></div>
-
-  <div class="card" style="padding:10px 13px;margin-bottom:9px">
-    <div class="row"><div style="font-size:12.5px;color:var(--dim)">MACD signals
-      <span class="why" id="macdsub">— setup, entry, trade and candle-close pings</span></div>
-      <span class="chip on" id="macdbtn" role="switch" aria-checked="true" tabindex="0"
-            onclick="toggleMacdAlerts()">on</span></div>
-  </div>
-
-  <h2>⏳ Forming setups <span class="n" id="np">0</span></h2>
-  <div id="alerts"></div>
-
-  <div id="missedwrap"></div>
-
-  <h2>👁 Watching for entry <span class="n" id="nw">0</span></h2>
-  <div class="card" style="padding:10px 13px;margin-bottom:9px">
-    <div class="row"><div style="font-size:12.5px;color:var(--dim)">Entry pings
-      <span class="why" id="wmsub">— tells you the moment the curl starts</span></div>
-      <span class="chip" id="wmbtn" onclick="toggleWatcher()">on</span></div>
-  </div>
-  <div id="watches"></div>
-
-  <h2>💰 Live trade monitor <span class="n" id="nt">0</span></h2>
-  <div id="trades"></div>
-
-  <h2>⏰ Candle-close reminders</h2>
-  <div class="card" style="padding:11px">
-    <div class="chips" id="chips"></div>
-    <div class="legend" style="margin-top:9px;display:block">tap a timeframe to be pinged before its candle
-      closes · tap again to stop<br><span style="color:var(--gold)">pressing <b>Valid</b> on a setup turns its
-      timeframe on automatically</span> — it stays on until you turn it off</div>
-    <details class="fold"><summary>Set alert times</summary>
-      <div id="remeditor">
-        <div class="rem-intro">Choose a timeframe, then add or remove times in <b>seconds</b> before close.
-          1m/3m/5m use seconds (e.g. 10s, 20s); higher TFs can still use seconds or whole minutes.
-          Nothing changes until you press <b style="color:var(--txt)">Save times</b>.</div>
-        <div class="rem-tfs" id="remtfs"></div>
-        <div class="rem-head">
-          <div><div class="rem-title" id="remtitle">30m alert times</div>
-            <div class="why" id="remrange">1 to 1799 seconds before close</div></div>
-          <div class="rem-state" id="remstate">default schedule</div>
+  <main id="snrPanel">
+    <div id="chartcard">
+      <div class="chart-wrap" id="chartwrap">
+        <div id="chart"></div>
+        <canvas id="overlay" class="overlay" role="img" aria-label="Gold price chart with your zones, lines and risk/reward tools"></canvas>
+        <div class="readout">
+          <span class="pill" id="feed">Starting</span>
+          <span class="pill" id="tfchip" hidden></span>
         </div>
-        <div class="rem-pills" id="rempills"></div>
-        <div class="rem-add">
-          <input id="reminput" type="number" min="1" step="1" inputmode="numeric"
-            placeholder="seconds before close" aria-label="Seconds before candle close"
-            onkeydown="if(event.key==='Enter'){event.preventDefault();addReminderMinute()}">
-          <button type="button" onclick="addReminderMinute()">Add</button>
+        <div class="float-bar" id="floatbar" role="group" aria-label="Quick controls">
+          <div class="float-price" id="floatfeed"><b id="floatprice">—</b><small id="floatage"></small></div>
+          <button type="button" id="floatauto" data-do="toggleAuto">Auto</button>
+          <button type="button" id="floatnext" data-do="demoNext" hidden>Next price</button>
         </div>
-        <div class="rem-actions">
-          <button type="button" class="rem-save" id="remsave" onclick="saveReminderTimes()">Save times</button>
-          <button type="button" class="rem-secondary" onclick="resetReminderTimes()">Reset default</button>
-          <button type="button" class="rem-secondary" id="remdiscard" onclick="discardReminderTimes()">Discard</button>
-        </div>
-        <div class="rem-msg" id="remmsg" role="status" aria-live="polite"></div>
-        <div class="rem-preview" id="rempreview"></div>
-        <div class="rem-preview" style="margin-top:7px"><b>All saved schedules</b><br>
-          <span id="remsched"></span></div>
+        <div class="alert-bar" id="alertbar" role="alert" hidden><span id="alerttext"></span><button type="button" class="solid" data-do="acknowledge">OK</button></div>
+        <button type="button" class="now" id="now" hidden title="Back to the newest candle" aria-label="Back to the newest candle" data-do="goToNow"><svg viewBox="0 0 22 22"><path d="M5 5l6 6-6 6M12 5l6 6-6 6"/></svg></button>
+        <button type="button" class="cancel" id="cancel" hidden data-do="cancelTool">✕ Cancel</button>
+        <div class="wheel" id="wheel" hidden data-do="closeWheel"><div class="ring" id="ring"></div></div>
+        <div class="offer" id="holdline" hidden><span id="holdprice"></span><button type="button" class="solid" data-do="offeredLine">Draw line</button><button type="button" aria-label="Cancel" data-do="closeOffer">✕</button></div>
+
+        <form class="connect" id="connect" hidden>
+          <h2>Live gold prices</h2>
+          <p>Paste your Twelve Data API key. It stays in memory and is never saved.</p>
+          <input id="apikey" type="password" placeholder="API key" aria-label="Twelve Data API key" autocomplete="off" required>
+          <p class="bad" id="connecterror" role="alert" hidden></p>
+          <div class="buttons"><button type="submit" class="solid" id="connectsend">Connect</button></div>
+          <a href="https://twelvedata.com/account/api-keys" target="_blank" rel="noopener noreferrer">Get an API key</a>
+          <button type="button" id="demobutton" data-do="startDemo">Try the demo without a key</button>
+          <button type="button" id="connectclose" data-do="closeConnect" hidden>Cancel</button>
+        </form>
       </div>
-    </details>
-  </div>
 
-  <h2>📈 Chart <span class="n" id="chartTf">15m</span></h2>
-  <div class="card" style="padding:9px">
-    <div class="chips" id="chartchips" style="margin-bottom:8px"></div>
-    <div id="macdChart" style="width:100%;height:340px;border:0;border-radius:10px;background:#0b0e14"></div>
-    <div class="legend">follows your most recent setup · tap a timeframe to switch</div>
-  </div>
-
-  <h2>🎚 Near-zero level</h2>
-  <div class="card" style="padding:11px">
-    <div style="display:flex;align-items:baseline;gap:9px;margin-bottom:10px">
-      <span id="nzbig" style="font-size:30px;font-weight:800;color:var(--gold);
-            font-variant-numeric:tabular-nums;line-height:1">—</span>
-      <span class="why" id="nzsub">on the 15m</span>
+      <div class="under">
+        <div class="segments" id="timeframes" role="group" aria-label="Candle timeframe">
+          <button type="button" data-do="timeframe" data-tf="1m">1m</button>
+          <button type="button" data-do="timeframe" data-tf="5m">5m</button>
+          <button type="button" data-do="timeframe" data-tf="15m">15m</button>
+          <button type="button" data-do="timeframe" data-tf="30m">30m</button>
+          <button type="button" data-do="timeframe" data-tf="45m">45m</button>
+          <button type="button" data-do="timeframe" data-tf="1h">1h</button>
+          <button type="button" data-do="timeframe" data-tf="4h">4h</button>
+        </div>
+        <div class="tools" role="group" aria-label="Chart tools">
+          <button type="button" data-do="pickTool" data-tool="zone"><svg viewBox="0 0 22 22"><rect x="4" y="6" width="14" height="10" rx="1.5"/></svg>Zone</button>
+          <button type="button" data-do="pickTool" data-tool="line"><svg viewBox="0 0 22 22"><path d="M3 11h3M9.500 11h3M16 11h3"/></svg>Line</button>
+          <button type="button" data-do="pickTool" data-tool="rr"><svg viewBox="0 0 22 22"><path d="M4 4h14v8H4zM4 12v6h14v-6"/></svg>Risk/reward</button>
+          <button type="button" class="icon" title="Small window" aria-label="Small window" data-do="popOut"><svg viewBox="0 0 22 22"><path d="M18 10V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h4"/><rect x="12" y="13" width="7" height="6" rx="1"/></svg></button>
+          <button type="button" class="icon" id="fullscreen" title="Full screen" aria-label="Full screen" data-do="fullScreen"><svg viewBox="0 0 22 22"><path d="M12.500 4H18v5.500M18 4l-6 6M9.500 18H4v-5.500M4 18l6-6"/></svg></button>
+        </div>
+      </div>
+      <div class="message" id="message" role="status"></div>
     </div>
-    <div class="chips" id="nzchips"></div>
-    <div style="display:flex;gap:7px;margin-top:9px">
-      <input id="nzin" type="number" step="0.01" min="0.02" max="20" inputmode="decimal"
-        placeholder="type any value, 0.02 - 20"
-        style="flex:1;min-width:0;background:#141821;border:1px solid #2b3242;border-radius:8px;
-               color:var(--txt);padding:9px 11px;font-size:14px;font-family:inherit">
-      <button onclick="setNZfield()"
-        style="background:var(--gold);border:0;border-radius:8px;color:#101319;font-weight:700;
-               padding:9px 15px;font-size:14px;font-family:inherit">Set</button>
-    </div>
-    <div class="legend" style="margin-top:9px">the level you read off your <b>15m</b> chart · every other
-      timeframe scales from it automatically · <span id="nzshow"></span></div>
-  </div>
+    <div class="picked" id="picked" hidden></div>
 
-  <h2>📊 All timeframes</h2>
-  <div id="board"></div>
-  <div class="card" style="padding:11px 13px">
-    <div class="legend" style="display:block;margin:0;line-height:1.9">
-      <b style="color:var(--gold)">TOUCHING</b> — price is at the EMA-52 right now. This is the alert.<br>
-      <b style="color:var(--green)">clear</b> — no rule is blocking; just waiting for price to reach the EMA-52.<br>
-      <b style="color:var(--red)">red text</b> — the rule that is currently stopping this timeframe.<br>
-      <span style="opacity:.8">▲▼ = trend side · tap any card to open that chart</span>
+    <div class="side-column">
+      <div class="li" id="demo" hidden><b>Demo prices<small id="demoleft"></small></b>
+        <div class="demo-buttons"><button type="button" class="solid" id="demoplay" data-do="demoPlay">Play</button><button type="button" id="demonext" data-do="demoNext">Next price</button><button type="button" data-do="demoReset">Reset</button></div></div>
+      <div class="li"><b>Auto reminder<small>At every new candle after an alert</small></b><button type="button" class="switch" role="switch" id="auto" aria-label="Auto reminder" data-do="toggleAuto"></button></div>
+      <div class="li"><b>Remind me every</b><div class="segments" id="autotfs"></div></div>
+      <div class="li"><b>Breakout levels<small>Found by the algorithm</small></b><button type="button" class="switch" role="switch" id="levels" aria-label="Breakout levels" data-do="toggleLevels"></button></div>
+      <section id="alertlist" hidden><h2>Recent alerts</h2><div id="alerts"></div></section>
     </div>
-  </div>
 
-  <h2>🧪 Rehearsal</h2>
-  <div class="card" style="padding:11px">
-    <div class="chips">
-      <span class="chip" onclick="act('test_setup',0)">create a test setup</span>
-      <span class="chip" onclick="act('test_clear',0)">clear test data</span>
+    <div id="colors" role="dialog" aria-label="Chart colours" hidden>
+      <div class="row"><b>Chart colours</b><button type="button" data-do="resetColors">Reset all</button><button type="button" class="solid" id="colorsdone" data-do="closeColors">Done</button></div>
+      <div id="colorlist"></div>
     </div>
-    <div class="legend" style="margin-top:9px">practise the whole flow — Valid → Took it → stop →
-      RR — without waiting for a real setup. Test cards are outlined in purple.</div>
-  </div>
-
-  <h2>🗒 Recent</h2>
-  <div class="hist" id="macdhist">—</div>
   </main>
 
-  <main class="mode-panel" id="snrPanel" hidden>
-    <div class="card snr-hero">
-      <div class="row"><div><div class="tf">SNR Radar</div><div class="why" id="snrfromtext">Dashboard drawings · one touch alert</div></div><button type="button" class="b-primary" onclick="ackAllSnr()">Acknowledge</button></div>
-      <div class="setup-row"><button type="button" onclick="toggleTvSetup()">TradingView (optional)</button><a id="tvOpen" class="chip" target="_blank" rel="noopener noreferrer" hidden>Open chart ↗</a><button type="button" id="tvReload" onclick="document.getElementById('tvFile').click()" hidden>Reload level file</button></div>
-      <div id="tvSetup" class="setup-panel" hidden>
-        <p class="snr-note">Open your own TradingView chart and import a local JSON file of your alert levels. See the TradingView guide for the file format.</p>
-        <form class="setup-row" onsubmit="configureTv(event)"><input id="tvLink" type="url" placeholder="https://www.tradingview.com/chart/…" aria-label="TradingView chart link"><button>Save chart link</button></form>
-        <div class="setup-row"><button type="button" onclick="document.getElementById('tvFile').click()">Load level file</button><button type="button" onclick="disconnectTv()">Disconnect chart link</button></div>
-      </div><input id="tvFile" type="file" accept=".json,application/json" hidden onchange="reloadTvFile(event)">
-      <div class="snr-sync" id="snrsyncstate" role="status">Dashboard drawings ready.</div><div id="snrexpired"></div>
-    </div>
-    <h2>⏰ SNR auto reminder</h2><div class="card">
-      <div class="snr-auto"><div><b id="snrautostate">Waiting for a zone touch</b><div class="why">Local candle boundary reminders</div></div><div id="snrautotfs" class="chips"></div></div>
-      <button type="button" class="b-mute" id="snrautobtn" style="width:100%;margin-top:10px" onclick="toggleSnrAuto()">Start auto reminder</button>
-    </div>
-    <h2>📈 Reference chart <span class="n" id="snrTf">1h</span></h2>
-    <div class="card snr-live-card" id="snrlivecard">
-      <div class="float-bar" id="floatbar" role="group" aria-label="Widget controls">
-        <span class="float-price" id="floatprice">—</span>
-        <button type="button" id="fauto" onclick="toggleSnrAuto()">AUTO</button>
-        <button type="button" id="fack" onclick="ackAllSnr()">ACK</button>
-        <button type="button" id="floatStep" onclick="replayStep()">STEP</button><button type="button" id="floatOpen" onclick="location.href='/#snr'">OPEN</button>
-<button type="button" id="frefresh" aria-label="Refresh chart" onclick="loadSnrCandles()">↻</button>
-      </div>
-      <div class="chart-toolbar">
-        <div class="chips" role="group" aria-label="Chart candle timeframe">
-          <button type="button" class="chip" id="stf1m" onclick="setSnrTimeframe('1m')">1m</button>
-          <button type="button" class="chip" id="stf5m" onclick="setSnrTimeframe('5m')">5m</button>
-          <button type="button" class="chip" id="stf15m" onclick="setSnrTimeframe('15m')">15m</button>
-          <button type="button" class="chip" id="stf30m" onclick="setSnrTimeframe('30m')">30m</button>
-          <button type="button" class="chip" id="stf45m" onclick="setSnrTimeframe('45m')">45m</button>
-          <button type="button" class="chip on" id="stf1h" onclick="setSnrTimeframe('1h')">1h</button>
-          <button type="button" class="chip" id="stf4h" onclick="setSnrTimeframe('4h')">4h</button>
-        </div>
-        <button type="button" class="chip chart-refresh" aria-label="Refresh chart" onclick="loadSnrCandles()">↻</button>
-      </div>
-      <div class="snr-chart-wrap" id="snrchartwrap" role="img" aria-label="Interactive XAU/USD candlestick chart">
-        <div id="snrchart"></div>
-        <div class="snr-chart-readout">
-          <span class="snr-feed-state warn" id="snrlivestate" aria-live="polite">CONNECTING</span>
-          <span class="snr-tf-chip" id="snrtfchip">1h</span>
-          <button type="button" class="snr-tf-chip snr-pop" id="fpop" onclick="toggleSnrPop()"
-            aria-label="Toggle local alert notice for zone and line touches">POP</button>
-          <span class="snr-ohlc" id="snrohlc">Waiting for candles</span>
-        </div>
-        <canvas id="snroverlay" class="snr-zone-overlay" aria-label="Your price zones and lines"></canvas>
-        <div class="snr-chart-empty" id="snrchartempty">Loading XAU/USD candles…</div>
-        <button type="button" class="snr-cancel" id="zcancel" hidden onclick="setSnrChartTool('move')">✕ Cancel</button>
-        <div class="tf-wheel" id="tfwheel" hidden onclick="tfWheelTap(event)"><div class="tf-ring" id="tfring"></div></div>
-        <div class="hold-line" id="holdline" hidden><span id="holdprice"></span><button type="button" class="go" onclick="holdLineTap(event,true)">Draw line</button><button type="button" onclick="holdLineTap(event,false)">Cancel</button></div>
-      </div>
-      <div class="chart-actions" role="group" aria-label="Chart tool">
-        <button type="button" class="on" id="zmove" onclick="setSnrChartTool('move')">Move</button>
-        <button type="button" id="zdraw" onclick="setSnrChartTool('draw')">Draw zone</button>
-        <button type="button" id="zline" onclick="setSnrChartTool('line')">Draw line</button>
-        <button type="button" onclick="fitSnrChart()">Fit</button>
-        <button type="button" id="zfull" onclick="toggleSnrFullscreen()">Full screen</button>
-      </div>
-      <div class="snr-note" id="zcharthelp">Drag in any direction to move · pinch, wheel, or drag the right price scale to zoom. Shaded zones are your rectangles.</div>
-      <div class="snr-zone-selected" id="zselected" hidden></div>
-      <div class="chart-credit"><span id="snrchartsource">XAU/USD · local feed</span> · charting by TradingView · <a href="https://www.tradingview.com/lightweight-charts/" target="_blank" rel="noopener">Lightweight Charts</a></div>
-      <div class="zone-msg" id="zmsg" role="status" aria-live="polite"></div>
-    </div>
+  <main id="macdPanel" hidden>
+    <div class="li"><b>MACD signals</b><button type="button" class="switch" role="switch" id="macdon" aria-label="MACD signals" data-do="macdSignals"></button></div>
+    <div class="li"><b>Entry alerts</b><button type="button" class="switch" role="switch" id="entryon" aria-label="Entry alerts" data-do="entryAlerts"></button></div>
 
-    <h2>📏 Breakout lines <span class="n" id="nsnrl">0</span></h2>
-    <div id="snrlines"><div class="empty">pick Draw line, drag the crosshair to your price level, then tap</div></div>
+    <div class="empty" id="nosetup">No setup right now</div>
+    <section hidden><h2>Forming</h2><div id="setups"></div></section>
+    <section hidden><h2>Watching for the entry</h2><div id="watches"></div></section>
+    <section hidden><h2>Trades</h2><div id="trades"></div></section>
 
-    <h2>✓ Touched zones <span class="n" id="nsnrf">0</span></h2>
-    <div id="snrforming"><div class="empty">no zones have touched yet</div></div>
+    <h2>Remind me before the candle closes</h2>
+    <div class="chips inset" id="reminders"></div>
 
-    <details class="snr-zone-fold" id="snrarmedfold">
-      <summary><span class="snr-fold-title">Armed zones</span><span class="n" id="nsnra">0</span></summary>
-      <div class="snr-zone-fold-body" id="snrarmed"><div class="empty">draw a band to start</div></div>
+    <section hidden><h2>All timeframes</h2><div id="board"></div></section>
+
+    <details class="fold"><summary>MACD settings</summary>
+      <div class="inset">
+        <h3>When to remind me</h3>
+        <div class="chips" id="timetfs"></div>
+        <div class="chips" id="times"></div>
+        <div class="add"><input id="newtime" type="number" min="1" step="1" inputmode="numeric" placeholder="Seconds before close" aria-label="Seconds before the candle closes"><button type="button" data-do="addTime">Add</button></div>
+        <div class="buttons"><button type="button" class="solid" id="savetimes" data-do="saveTimes">Save</button><button type="button" data-do="standardTimes">Standard</button></div>
+      </div>
+      <div class="li"><b>Near-zero level<small>On the 15m chart. The others follow.</small></b><b id="nearzeronow">—</b></div>
+      <div class="chips inset" id="nearzero"></div>
+      <div class="li"><b>Practice setup<small>Try every step without a real signal</small></b>
+        <div class="demo-buttons"><button type="button" data-do="practiceSetup">Create</button><button type="button" data-do="clearPractice">Clear</button></div></div>
     </details>
-
-    <h2>Paused zones</h2>
-    <div id="snrstopped"><div class="empty">none paused</div></div>
-    <div id="algorithmPanel" hidden><h2>🧪 Breakout and retest experiment</h2><div class="card">
-      <p class="section-detail">Separate from the one-touch zone engine. The historical swing high / low detector reports qualifying breaks and retests of its own levels against fictional candles.</p>
-      <div class="setup-row"><button type="button" onclick="algorithmDemo()">Run detector demo</button></div>
-      <p id="algorithmStatus" class="why">Ready for a local experiment.</p><div id="algorithmEvents" class="hist"></div>
-    </div></div>
-    <h2>🗒 Recent alerts</h2><div class="hist" id="hist">—</div>
   </main>
-<script src="/vendor/lightweight-charts.js" defer></script><script src="/app.js" defer></script><script src="/macd.js" defer></script></body></html>
+
+  <main id="setPanel" hidden>
+    <h2>Prices</h2>
+    <div class="group"><div class="li"><b id="source">Not connected<small id="sourcenote"></small></b><button type="button" id="sourcebutton" data-do="openConnect">Connect</button></div></div>
+    <h2>Chart</h2>
+    <div class="group"><button type="button" class="li" data-do="openColors"><b>Chart colours<small>Background, candles, zones, lines, risk/reward</small></b><span class="dots" id="colordots"></span></button></div>
+    <h2>What starts the auto reminder</h2>
+    <div class="group">
+      <div class="li"><b>Zones</b><button type="button" class="switch" role="switch" id="kindzone" aria-label="Zones start the reminder" data-do="toggleKind" data-kind="zone"></button></div>
+      <div class="li"><b>Lines</b><button type="button" class="switch" role="switch" id="kindline" aria-label="Lines start the reminder" data-do="toggleKind" data-kind="line"></button></div>
+    </div>
+    <h2>Alerts</h2>
+    <div class="group">
+      <div class="li"><b>Sound</b><button type="button" class="switch" role="switch" id="sound" aria-label="Alert sound" data-do="toggleSound"></button></div>
+      <div class="li"><b>Desktop notifications<small>Also when this tab is in the background</small></b><button type="button" class="switch" role="switch" id="notify" aria-label="Desktop notifications" data-do="toggleNotify"></button></div>
+    </div>
+    <h2>Levels from TradingView</h2>
+    <div class="group">
+      <div class="li"><b>Level file<small>Zones and lines from a JSON file</small></b><button type="button" data-do="chooseFile">Load</button></div>
+      <form class="li" id="tvform"><input id="tvlink" type="url" placeholder="https://www.tradingview.com/chart/…" aria-label="Your TradingView chart link"><button>Save link</button></form>
+      <div class="li" id="tvrow" hidden><b>Your chart</b><a class="button" id="tvopen" target="_blank" rel="noopener noreferrer">Open</a></div>
+      <input id="tvfile" type="file" accept=".json,application/json" hidden>
+    </div>
+    <p class="credit">Charting by <a href="https://www.tradingview.com/lightweight-charts/" target="_blank" rel="noopener">TradingView Lightweight Charts™</a></p>
+    <div class="message" id="setmessage" role="status"></div>
+  </main>
+</body>
+</html>
