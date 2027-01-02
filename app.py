@@ -13,6 +13,7 @@ import re
 import secrets
 import socket
 import sys
+from socketserver import TCPServer
 import threading
 import time
 from urllib.parse import parse_qs, urlsplit
@@ -481,7 +482,8 @@ class RadarServer(ThreadingHTTPServer):
     def server_bind(self):
         if os.name == "nt":                   # Windows would let a second copy start on the same port
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-        super().server_bind()
+        TCPServer.server_bind(self)           # HTTPServer would also look up this computer's name: slow on a Mac
+        self.server_name, self.server_port = self.server_address
 
     def server_close(self):
         controller = getattr(self, "controller", None)
